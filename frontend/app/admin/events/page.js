@@ -6,18 +6,20 @@ import ProtectedRoute from '@/components/ProtectedRoute';
 import Modal from '@/components/Modal';
 import ConfirmModal from '@/components/ConfirmModal';
 import Icon from '@/components/Icon';
+import Pagination, { ROWS_OPTIONS } from '@/components/Pagination';
+import Toast from '@/components/Toast';
 import { eventAPI } from '@/utils/api';
 import Loading from '@/components/Loading';
 
 const adminMenu = [
   { label: 'Dashboard', href: '/admin/dashboard', iconName: 'dashboard' },
   { label: 'Students', href: '/admin/students', iconName: 'users' },
-  { label: 'Staff', href: '/admin/staff', iconName: 'teacher' },
+  { label: 'Faculty', href: '/admin/staff', iconName: 'teacher' },
   { label: 'Classes', href: '/admin/classes', iconName: 'class' },
   { label: 'Events', href: '/admin/events', iconName: 'event' },
   { label: 'Grades', href: '/admin/grades', iconName: 'grades' },
   { label: 'Attendance', href: '/admin/attendance', iconName: 'calendar' },
-  { label: 'Profile', href: '/staff/profile', iconName: 'user' },
+  { label: 'Profile', href: '/admin/profile', iconName: 'user' },
   { label: 'Log Out', action: 'logout', iconName: 'logout' },
 ];
 
@@ -27,6 +29,10 @@ export default function AdminEvents() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [selectedEvent, setSelectedEvent] = useState(null);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [search, setSearch] = useState('');
+  const [toast, setToast] = useState({ isOpen: false, message: '', type: 'success' });
   const [formData, setFormData] = useState({
     title: '',
     description: '',
@@ -37,6 +43,14 @@ export default function AdminEvents() {
   useEffect(() => {
     fetchEvents();
   }, []);
+  const filteredEvents = search
+    ? events.filter((e) =>
+        (e.title || '').toLowerCase().includes(search.toLowerCase()) ||
+        (e.description || '').toLowerCase().includes(search.toLowerCase()) ||
+        (e.location || '').toLowerCase().includes(search.toLowerCase())
+      )
+    : events;
+  useEffect(() => { setPage(1); }, [filteredEvents.length]);
 
   const fetchEvents = async () => {
     try {
@@ -60,12 +74,12 @@ export default function AdminEvents() {
     e.preventDefault();
     try {
       await eventAPI.create(formData);
-      alert('Event created successfully!');
+      setToast({ isOpen: true, message: 'Event created successfully!', type: 'success' });
       setIsModalOpen(false);
       resetForm();
       fetchEvents();
     } catch (error) {
-      alert('Failed to create event');
+      setToast({ isOpen: true, message: error.response?.data?.message || 'Failed to create event', type: 'error' });
     }
   };
 
@@ -74,10 +88,11 @@ export default function AdminEvents() {
     
     try {
       await eventAPI.delete(selectedEvent._id);
-      alert('Event deleted successfully!');
+      setToast({ isOpen: true, message: 'Event deleted successfully!', type: 'success' });
+      setIsDeleteModalOpen(false);
       fetchEvents();
     } catch (error) {
-      alert('Failed to delete event');
+      setToast({ isOpen: true, message: 'Failed to delete event', type: 'error' });
     }
   };
 
@@ -98,7 +113,7 @@ export default function AdminEvents() {
   return (
     <ProtectedRoute allowedRoles={['admin']}>
       <ModernSidebar menuItems={adminMenu} pageTitle="Manage Events">
-        <div className="flex justify-between items-center mb-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <button onClick={() => setIsModalOpen(true)} className="btn-primary flex items-center gap-2">
             <Icon name="add" className="w-4 h-4" />
             Add Event
@@ -108,48 +123,66 @@ export default function AdminEvents() {
         {loading ? (
           <Loading />
         ) : (
-          <>
-            {events.length > 0 ? (
-              <div className="space-y-4">
-                {events.map((event) => (
-                  <div key={event._id} className="card">
-                    <div className="flex items-start justify-between gap-4">
-                      <div className="flex items-start gap-3 flex-1">
-                        <div className="w-12 h-12 bg-orange-100 rounded-lg flex items-center justify-center flex-shrink-0">
-                          <Icon name="event" className="w-6 h-6 text-orange-600" />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <h3 className="font-semibold mb-1">{event.title}</h3>
-                          <p className="text-sm text-gray-600 mb-2">{event.description}</p>
-                          <div className="flex items-center gap-3 text-xs text-gray-500">
-                            <span className="flex items-center gap-1">
-                              <Icon name="calendar" className="w-3 h-3" />
-                              {new Date(event.date).toLocaleDateString()}
-                            </span>
-                            {event.location && (
-                              <span>{event.location}</span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                      <button
-                        onClick={() => openDeleteModal(event)}
-                        className="p-2 hover:bg-red-50 rounded transition-colors flex-shrink-0"
-                      >
-                        <Icon name="delete" className="w-4 h-4 text-red-600" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+          <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+            <div className="p-4 border-b border-gray-200 bg-gray-50/60">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex-1 min-w-[180px]">
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    className="input-field py-2 text-sm"
+                    placeholder="Search title, description, location..."
+                  />
+                </div>
+                <button type="button" onClick={() => setSearch('')} className="btn-outline py-2 px-3 text-sm">
+                  Clear
+                </button>
+                <div className="w-20">
+                  <select value={pageSize} onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }} className="input-field py-2 text-sm">
+                    {ROWS_OPTIONS.map((n) => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                </div>
               </div>
-            ) : (
-              <div className="card text-center py-12">
-                <Icon name="event" className="w-12 h-12 text-gray-400 mx-auto mb-3" />
-                <p className="text-gray-500">No events scheduled yet</p>
-              </div>
-            )}
-          </>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full">
+                <thead>
+                  <tr className="border-b border-gray-200 bg-gray-50/80">
+                    <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Title</th>
+                    <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Date</th>
+                    <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Location</th>
+                    <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Description</th>
+                    <th className="py-2.5 px-4 text-right text-xs font-semibold text-gray-600 uppercase tracking-wider">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {filteredEvents.length > 0 ? (
+                    filteredEvents.slice((page - 1) * pageSize, page * pageSize).map((event) => (
+                      <tr key={event._id} className="hover:bg-gray-50 transition-colors">
+                        <td className="py-3 px-4 font-medium text-gray-900">{event.title}</td>
+                        <td className="py-3 px-4 text-gray-700">{event.date ? new Date(event.date).toLocaleDateString(undefined, { dateStyle: 'medium' }) : '—'}</td>
+                        <td className="py-3 px-4 text-gray-600">{event.location || '—'}</td>
+                        <td className="py-3 px-4 text-sm text-gray-600 max-w-xs truncate" title={event.description}>{event.description || '—'}</td>
+                        <td className="py-3 px-4 text-right">
+                          <button onClick={() => openDeleteModal(event)} className="p-2 hover:bg-red-50 rounded-lg transition-colors" title="Delete"><Icon name="delete" className="w-4 h-4 text-red-600" /></button>
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td colSpan="5" className="text-center py-12 text-gray-500">No events found</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <Pagination totalItems={filteredEvents.length} pageSize={pageSize} currentPage={page} onPageChange={setPage} onPageSizeChange={setPageSize} showRowsPerPage={false} />
+          </div>
         )}
+
+        <Toast isOpen={toast.isOpen} message={toast.message} type={toast.type} onClose={() => setToast({ ...toast, isOpen: false })} />
 
         {/* Add Event Modal */}
         <Modal

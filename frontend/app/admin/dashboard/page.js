@@ -8,17 +8,18 @@ import { useAuth } from '@/context/AuthContext';
 import { studentAPI, staffAPI, classAPI, eventAPI, gradeAPI, attendanceAPI } from '@/utils/api';
 import { ClassPerformanceChart, GradesChart, AttendancePieChart, AttendanceTrendChart, QuarterGradesChart } from '@/components/Charts';
 import Loading from '@/components/Loading';
+import Toast from '@/components/Toast';
 import { GRADE_LEVELS, SECTIONS } from '@/utils/constants';
 
 const adminMenu = [
   { label: 'Dashboard', href: '/admin/dashboard', iconName: 'dashboard' },
   { label: 'Students', href: '/admin/students', iconName: 'users' },
-  { label: 'Staff', href: '/admin/staff', iconName: 'teacher' },
+  { label: 'Faculty', href: '/admin/staff', iconName: 'teacher' },
   { label: 'Classes', href: '/admin/classes', iconName: 'class' },
   { label: 'Events', href: '/admin/events', iconName: 'event' },
   { label: 'Grades', href: '/admin/grades', iconName: 'grades' },
   { label: 'Attendance', href: '/admin/attendance', iconName: 'calendar' },
-  { label: 'Profile', href: '/staff/profile', iconName: 'user' },
+  { label: 'Profile', href: '/admin/profile', iconName: 'user' },
   { label: 'Log Out', action: 'logout', iconName: 'logout' },
 ];
 
@@ -36,6 +37,7 @@ export default function AdminDashboard() {
   const [subjectFilter, setSubjectFilter] = useState('all');
   const [quarterFilter, setQuarterFilter] = useState('all');
   const [attendanceFilter, setAttendanceFilter] = useState('week');
+  const [toast, setToast] = useState({ isOpen: false, message: '', type: 'success' });
 
   useEffect(() => {
     fetchDashboardData();
@@ -52,14 +54,71 @@ export default function AdminDashboard() {
         attendanceAPI.getAll(),
       ]);
 
-      setStudents(studentsRes.data);
-      setStaff(staffRes.data);
-      setClasses(classesRes.data);
-      setEvents(eventsRes.data);
-      setGrades(gradesRes.data);
-      setAttendance(attendanceRes.data || []);
+      // Normalize students data
+      const studentsList = (studentsRes.data || []).map(s => ({
+        ...s,
+        _id: s._id || s.id,
+      }));
+      setStudents(studentsList);
+
+      // Normalize staff data
+      const staffList = (staffRes.data || []).map(s => ({
+        ...s,
+        _id: s._id || s.id,
+      }));
+      setStaff(staffList);
+
+      setClasses(classesRes.data || []);
+      // Events: API returns array directly in response.data
+      const eventsList = Array.isArray(eventsRes.data) ? eventsRes.data : (eventsRes.data?.data ?? []);
+      setEvents(eventsList.map(e => ({ ...e, _id: e._id || e.id })));
+
+      // Normalize grades data - handle studentId structure
+      const gradesList = (gradesRes.data || []).map(g => {
+        const normalized = { ...g };
+        normalized._id = g._id || g.id;
+        // Normalize studentId - handle object or ID
+        if (g.studentId) {
+          if (typeof g.studentId === 'object' && g.studentId !== null) {
+            normalized.studentId = {
+              ...g.studentId,
+              _id: g.studentId._id || g.studentId.id,
+              id: g.studentId._id || g.studentId.id,
+            };
+          } else {
+            // If studentId is just an ID, try to find student data
+            const student = studentsList.find(s => (s._id || s.id) === g.studentId);
+            normalized.studentId = student || { _id: g.studentId, id: g.studentId };
+          }
+        }
+        return normalized;
+      });
+      setGrades(gradesList);
+
+      // Normalize attendance data - handle studentId structure
+      const attendanceList = (attendanceRes.data || []).map(a => {
+        const normalized = { ...a };
+        normalized._id = a._id || a.id;
+        // Normalize studentId - handle object or ID
+        if (a.studentId) {
+          if (typeof a.studentId === 'object' && a.studentId !== null) {
+            normalized.studentId = {
+              ...a.studentId,
+              _id: a.studentId._id || a.studentId.id,
+              id: a.studentId._id || a.studentId.id,
+            };
+          } else {
+            // If studentId is just an ID, try to find student data
+            const student = studentsList.find(s => (s._id || s.id) === a.studentId);
+            normalized.studentId = student || { _id: a.studentId, id: a.studentId };
+          }
+        }
+        return normalized;
+      });
+      setAttendance(attendanceList);
     } catch (error) {
       console.error('Error fetching dashboard data:', error);
+      setToast({ isOpen: true, message: 'Failed to load dashboard data', type: 'error' });
     } finally {
       setLoading(false);
     }
@@ -77,28 +136,30 @@ export default function AdminDashboard() {
     let filtered = [...gradesList];
     
     if (gradeLevelFilter !== 'all') {
-      filtered = filtered.filter(g => 
-        g.studentId?.gradeLevel === gradeLevelFilter
-      );
+      filtered = filtered.filter(g => {
+        const student = typeof g.studentId === 'object' ? g.studentId : null;
+        return student?.gradeLevel === gradeLevelFilter;
+      });
     }
     
     if (sectionFilter !== 'all') {
-      filtered = filtered.filter(g => 
-        g.studentId?.section === sectionFilter
-      );
+      filtered = filtered.filter(g => {
+        const student = typeof g.studentId === 'object' ? g.studentId : null;
+        return student?.section === sectionFilter;
+      });
     }
     
     if (subjectFilter !== 'all') {
       filtered = filtered.filter(g => 
-        g.subject === subjectFilter
+        g.subject && g.subject.trim() === subjectFilter.trim()
       );
     }
     
     if (quarterFilter !== 'all') {
       filtered = filtered.filter(g => {
         const quarter = quarterFilter.toLowerCase();
-        const quarterValue = g[quarter];
-        return quarterValue && quarterValue > 0;
+        const quarterValue = Number(g[quarter]);
+        return !isNaN(quarterValue) && quarterValue > 0;
       });
     }
     
@@ -111,7 +172,10 @@ export default function AdminDashboard() {
 
     const gradeLevels = GRADE_LEVELS;
     const averages = gradeLevels.map(level => {
-      const levelGrades = filteredGrades.filter(g => g.studentId?.gradeLevel === level);
+      const levelGrades = filteredGrades.filter(g => {
+        const student = typeof g.studentId === 'object' ? g.studentId : null;
+        return student?.gradeLevel === level;
+      });
       if (levelGrades.length === 0) return 0;
       
       let total = 0;
@@ -119,12 +183,15 @@ export default function AdminDashboard() {
       
       levelGrades.forEach(g => {
         if (quarterFilter === 'all') {
-          total += g.final || 0;
-          if (g.final && g.final > 0) count++;
+          const final = Number(g.final);
+          if (!isNaN(final) && final > 0) {
+            total += final;
+            count++;
+          }
         } else {
           const quarter = quarterFilter.toLowerCase();
-          const quarterValue = g[quarter];
-          if (quarterValue && quarterValue > 0) {
+          const quarterValue = Number(g[quarter]);
+          if (!isNaN(quarterValue) && quarterValue > 0) {
             total += quarterValue;
             count++;
           }
@@ -152,21 +219,24 @@ export default function AdminDashboard() {
     }
 
     let filteredAttendance = attendance.filter(a => {
+      if (!a.date) return false;
       const recordDate = new Date(a.date);
-      return recordDate >= startDate && recordDate <= now;
+      return !isNaN(recordDate.getTime()) && recordDate >= startDate && recordDate <= now;
     });
 
     // Apply grade and section filters
     if (gradeLevelFilter !== 'all') {
-      filteredAttendance = filteredAttendance.filter(a => 
-        a.studentId?.gradeLevel === gradeLevelFilter
-      );
+      filteredAttendance = filteredAttendance.filter(a => {
+        const student = typeof a.studentId === 'object' ? a.studentId : null;
+        return student?.gradeLevel === gradeLevelFilter;
+      });
     }
     
     if (sectionFilter !== 'all') {
-      filteredAttendance = filteredAttendance.filter(a => 
-        a.studentId?.section === sectionFilter
-      );
+      filteredAttendance = filteredAttendance.filter(a => {
+        const student = typeof a.studentId === 'object' ? a.studentId : null;
+        return student?.section === sectionFilter;
+      });
     }
 
     // Calculate totals for pie chart
@@ -178,13 +248,14 @@ export default function AdminDashboard() {
     };
 
     filteredAttendance.forEach(a => {
-      if (a.status === 'present') {
+      const status = a.status?.toLowerCase();
+      if (status === 'present') {
         totals.present++;
-      } else if (a.status === 'absent') {
+      } else if (status === 'absent') {
         totals.absent++;
-      } else if (a.status === 'late') {
+      } else if (status === 'late') {
         totals.late++;
-      } else if (a.status === 'excused') {
+      } else if (status === 'excused') {
         totals.excused++;
       }
     });
@@ -203,7 +274,9 @@ export default function AdminDashboard() {
       : [...new Set(filteredGrades.map(g => g.subject).filter(Boolean))].sort();
     
     const averages = subjects.map(subject => {
-      const subjectGrades = filteredGrades.filter(g => g.subject === subject);
+      const subjectGrades = filteredGrades.filter(g => 
+        g.subject && g.subject.trim() === subject.trim()
+      );
       if (subjectGrades.length === 0) return 0;
       
       let total = 0;
@@ -211,12 +284,15 @@ export default function AdminDashboard() {
       
       subjectGrades.forEach(g => {
         if (quarterFilter === 'all') {
-          total += g.final || 0;
-          if (g.final && g.final > 0) count++;
+          const final = Number(g.final);
+          if (!isNaN(final) && final > 0) {
+            total += final;
+            count++;
+          }
         } else {
           const quarter = quarterFilter.toLowerCase();
-          const quarterValue = g[quarter];
-          if (quarterValue && quarterValue > 0) {
+          const quarterValue = Number(g[quarter]);
+          if (!isNaN(quarterValue) && quarterValue > 0) {
             total += quarterValue;
             count++;
           }
@@ -240,7 +316,7 @@ export default function AdminDashboard() {
     const subjectMap = {};
     
     filteredGrades.forEach(grade => {
-      const subject = grade.subject;
+      const subject = grade.subject?.trim();
       if (!subject) return;
       
       if (!subjectMap[subject]) {
@@ -253,20 +329,28 @@ export default function AdminDashboard() {
         };
       }
       
-      if (grade.q1 && grade.q1 > 0) subjectMap[subject].q1.push(grade.q1);
-      if (grade.q2 && grade.q2 > 0) subjectMap[subject].q2.push(grade.q2);
-      if (grade.q3 && grade.q3 > 0) subjectMap[subject].q3.push(grade.q3);
-      if (grade.q4 && grade.q4 > 0) subjectMap[subject].q4.push(grade.q4);
+      const q1 = Number(grade.q1);
+      const q2 = Number(grade.q2);
+      const q3 = Number(grade.q3);
+      const q4 = Number(grade.q4);
+      
+      if (!isNaN(q1) && q1 > 0) subjectMap[subject].q1.push(q1);
+      if (!isNaN(q2) && q2 > 0) subjectMap[subject].q2.push(q2);
+      if (!isNaN(q3) && q3 > 0) subjectMap[subject].q3.push(q3);
+      if (!isNaN(q4) && q4 > 0) subjectMap[subject].q4.push(q4);
     });
     
     // Convert to array with averaged values
-    const aggregatedData = Object.values(subjectMap).map(subj => ({
-      subject: subj.subject,
-      q1: subj.q1.length > 0 ? subj.q1.reduce((a, b) => a + b, 0) / subj.q1.length : 0,
-      q2: subj.q2.length > 0 ? subj.q2.reduce((a, b) => a + b, 0) / subj.q2.length : 0,
-      q3: subj.q3.length > 0 ? subj.q3.reduce((a, b) => a + b, 0) / subj.q3.length : 0,
-      q4: subj.q4.length > 0 ? subj.q4.reduce((a, b) => a + b, 0) / subj.q4.length : 0,
-    }));
+    const aggregatedData = Object.values(subjectMap)
+      .filter(subj => subj.q1.length > 0 || subj.q2.length > 0 || subj.q3.length > 0 || subj.q4.length > 0)
+      .map(subj => ({
+        subject: subj.subject,
+        q1: subj.q1.length > 0 ? parseFloat((subj.q1.reduce((a, b) => a + b, 0) / subj.q1.length).toFixed(1)) : 0,
+        q2: subj.q2.length > 0 ? parseFloat((subj.q2.reduce((a, b) => a + b, 0) / subj.q2.length).toFixed(1)) : 0,
+        q3: subj.q3.length > 0 ? parseFloat((subj.q3.reduce((a, b) => a + b, 0) / subj.q3.length).toFixed(1)) : 0,
+        q4: subj.q4.length > 0 ? parseFloat((subj.q4.reduce((a, b) => a + b, 0) / subj.q4.length).toFixed(1)) : 0,
+      }))
+      .sort((a, b) => a.subject.localeCompare(b.subject));
     
     return aggregatedData;
   };
@@ -478,7 +562,7 @@ export default function AdminDashboard() {
               </div>
             </div>
 
-            <div className="grid lg:grid-cols-2 gap-4">
+            <div className="grid lg:grid-cols-2 gap-4 mb-5">
               {/* Recent Students */}
               <div className="card">
                 <div className="flex items-center justify-between mb-3">
@@ -498,6 +582,36 @@ export default function AdminDashboard() {
                 </div>
               </div>
 
+              {/* Upcoming / Posted Events */}
+              <div className="card">
+                <div className="flex items-center justify-between mb-3">
+                  <h3>Posted Events</h3>
+                  <a href="/admin/events" className="text-xs text-blue-600 hover:text-blue-700">View All</a>
+                </div>
+                {events.length > 0 ? (
+                  <div className="space-y-2">
+                    {events.slice(0, 5).map((event) => (
+                      <div key={event._id} className="flex gap-3 p-3 bg-gray-50 rounded-lg">
+                        <div className="w-8 h-8 bg-orange-100 rounded-lg flex items-center justify-center flex-shrink-0">
+                          <Icon name="event" className="w-4 h-4 text-orange-600" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <h4 className="text-sm font-semibold truncate">{event.title}</h4>
+                          <p className="text-xs text-gray-600 line-clamp-2">{event.description}</p>
+                          <p className="text-xs text-gray-500 mt-1">
+                            {event.date ? new Date(event.date).toLocaleDateString(undefined, { dateStyle: 'medium' }) : '—'}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-gray-500 text-center py-4">No events yet. <a href="/admin/events" className="text-blue-600 hover:underline">Create one</a></p>
+                )}
+              </div>
+            </div>
+
+            <div className="grid lg:grid-cols-2 gap-4">
               {/* Staff Overview */}
               <div className="card">
                 <div className="flex items-center justify-between mb-3">
@@ -522,6 +636,14 @@ export default function AdminDashboard() {
             </div>
           </>
         )}
+
+        {/* Toast Notification */}
+        <Toast
+          isOpen={toast.isOpen}
+          message={toast.message}
+          type={toast.type}
+          onClose={() => setToast({ ...toast, isOpen: false })}
+        />
       </ModernSidebar>
     </ProtectedRoute>
   );

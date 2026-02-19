@@ -8,6 +8,7 @@ import { useAuth } from '@/context/AuthContext';
 import { classAPI, announcementAPI, gradeAPI, attendanceAPI } from '@/utils/api';
 import { AttendancePieChart, AttendanceTrendChart, GradesChart, ClassPerformanceChart, QuarterGradesChart } from '@/components/Charts';
 import Loading from '@/components/Loading';
+import Toast from '@/components/Toast';
 import { GRADE_LEVELS, SECTIONS } from '@/utils/constants';
 
 const staffMenu = [
@@ -32,6 +33,7 @@ export default function StaffDashboard() {
   const [sectionFilter, setSectionFilter] = useState('all');
   const [subjectFilter, setSubjectFilter] = useState('all');
   const [quarterFilter, setQuarterFilter] = useState('all');
+  const [toast, setToast] = useState({ isOpen: false, message: '', type: 'success' });
 
   useEffect(() => {
     fetchDashboardData();
@@ -80,34 +82,78 @@ export default function StaffDashboard() {
           gradeAPI.getAll({ subject })
         );
         const gradeResults = await Promise.all(gradePromises);
-        const allGrades = gradeResults.flatMap(res => res.data);
+        const allGrades = gradeResults.flatMap(res => res.data || []);
         
         // Filter grades to only students in teacher's classes
-        const filteredGrades = allGrades.filter(g => 
-          studentIds.includes(g.studentId?._id || g.studentId)
-        );
-        setGrades(filteredGrades);
+        const filteredGrades = allGrades.filter(g => {
+          const studentId = typeof g.studentId === 'object' ? (g.studentId?._id || g.studentId?.id) : g.studentId;
+          return studentIds.includes(studentId);
+        });
+
+        // Normalize grades data
+        const normalizedGrades = filteredGrades.map(g => {
+          const normalized = { ...g };
+          normalized._id = g._id || g.id;
+          // Normalize studentId
+          if (g.studentId) {
+            if (typeof g.studentId === 'object' && g.studentId !== null) {
+              normalized.studentId = {
+                ...g.studentId,
+                _id: g.studentId._id || g.studentId.id,
+                id: g.studentId._id || g.studentId.id,
+              };
+            }
+          }
+          return normalized;
+        });
+        setGrades(normalizedGrades);
+      } else {
+        setGrades([]);
       }
 
-      // Fetch attendance for teacher's classes (last 30 days)
+      // Fetch attendance for teacher's classes (last 30 days) - filter by teacher's subjects
       const endDate = new Date();
       const startDate = new Date();
       startDate.setDate(startDate.getDate() - 30);
       
-      if (studentIds.length > 0) {
-        const attendancePromises = studentIds.map(id =>
-          attendanceAPI.getAll({ 
-            studentId: id,
-            startDate: startDate.toISOString(),
-            endDate: endDate.toISOString()
-          })
+      if (studentIds.length > 0 && teacherSubjects.length > 0) {
+        // Fetch attendance filtered by subject
+        const attendancePromises = teacherSubjects.flatMap(subject =>
+          studentIds.map(id =>
+            attendanceAPI.getAll({ 
+              studentId: id,
+              subject: subject.trim(),
+              startDate: startDate.toISOString(),
+              endDate: endDate.toISOString()
+            })
+          )
         );
         const attendanceResults = await Promise.all(attendancePromises);
         const allAttendance = attendanceResults.flatMap(res => res.data || []);
-        setAttendance(allAttendance);
+        
+        // Normalize attendance data
+        const normalizedAttendance = allAttendance.map(a => {
+          const normalized = { ...a };
+          normalized._id = a._id || a.id;
+          // Normalize studentId
+          if (a.studentId) {
+            if (typeof a.studentId === 'object' && a.studentId !== null) {
+              normalized.studentId = {
+                ...a.studentId,
+                _id: a.studentId._id || a.studentId.id,
+                id: a.studentId._id || a.studentId.id,
+              };
+            }
+          }
+          return normalized;
+        });
+        setAttendance(normalizedAttendance);
+      } else {
+        setAttendance([]);
       }
     } catch (error) {
       console.error('Error fetching dashboard data:', error);
+      setToast({ isOpen: true, message: 'Failed to load dashboard data', type: 'error' });
     } finally {
       setLoading(false);
     }
@@ -131,28 +177,30 @@ export default function StaffDashboard() {
     let filtered = [...gradesList];
     
     if (gradeLevelFilter !== 'all') {
-      filtered = filtered.filter(g => 
-        g.studentId?.gradeLevel === gradeLevelFilter
-      );
+      filtered = filtered.filter(g => {
+        const student = typeof g.studentId === 'object' ? g.studentId : null;
+        return student?.gradeLevel === gradeLevelFilter;
+      });
     }
     
     if (sectionFilter !== 'all') {
-      filtered = filtered.filter(g => 
-        g.studentId?.section === sectionFilter
-      );
+      filtered = filtered.filter(g => {
+        const student = typeof g.studentId === 'object' ? g.studentId : null;
+        return student?.section === sectionFilter;
+      });
     }
     
     if (subjectFilter !== 'all') {
       filtered = filtered.filter(g => 
-        g.subject === subjectFilter
+        g.subject && g.subject.trim() === subjectFilter.trim()
       );
     }
     
     if (quarterFilter !== 'all') {
       filtered = filtered.filter(g => {
         const quarter = quarterFilter.toLowerCase();
-        const quarterValue = g[quarter];
-        return quarterValue && quarterValue > 0;
+        const quarterValue = Number(g[quarter]);
+        return !isNaN(quarterValue) && quarterValue > 0;
       });
     }
     
@@ -164,9 +212,16 @@ export default function StaffDashboard() {
     let filteredGrades = applyGradeSectionFilters(grades);
 
     // Group by grade level
-    const gradeLevels = [...new Set(filteredGrades.map(g => g.studentId?.gradeLevel).filter(Boolean))].sort();
+    const gradeLevels = [...new Set(filteredGrades.map(g => {
+      const student = typeof g.studentId === 'object' ? g.studentId : null;
+      return student?.gradeLevel;
+    }).filter(Boolean))].sort();
+    
     const averages = gradeLevels.map(level => {
-      const levelGrades = filteredGrades.filter(g => g.studentId?.gradeLevel === level);
+      const levelGrades = filteredGrades.filter(g => {
+        const student = typeof g.studentId === 'object' ? g.studentId : null;
+        return student?.gradeLevel === level;
+      });
       if (levelGrades.length === 0) return 0;
       
       let total = 0;
@@ -174,12 +229,15 @@ export default function StaffDashboard() {
       
       levelGrades.forEach(g => {
         if (quarterFilter === 'all') {
-          total += g.final || 0;
-          if (g.final && g.final > 0) count++;
+          const final = Number(g.final);
+          if (!isNaN(final) && final > 0) {
+            total += final;
+            count++;
+          }
         } else {
           const quarter = quarterFilter.toLowerCase();
-          const quarterValue = g[quarter];
-          if (quarterValue && quarterValue > 0) {
+          const quarterValue = Number(g[quarter]);
+          if (!isNaN(quarterValue) && quarterValue > 0) {
             total += quarterValue;
             count++;
           }
@@ -206,7 +264,9 @@ export default function StaffDashboard() {
       : [...new Set(filteredGrades.map(g => g.subject).filter(Boolean))].sort();
     
     const averages = subjects.map(subject => {
-      const subjectGrades = filteredGrades.filter(g => g.subject === subject);
+      const subjectGrades = filteredGrades.filter(g => 
+        g.subject && g.subject.trim() === subject.trim()
+      );
       if (subjectGrades.length === 0) return 0;
       
       let total = 0;
@@ -214,12 +274,15 @@ export default function StaffDashboard() {
       
       subjectGrades.forEach(g => {
         if (quarterFilter === 'all') {
-          total += g.final || 0;
-          if (g.final && g.final > 0) count++;
+          const final = Number(g.final);
+          if (!isNaN(final) && final > 0) {
+            total += final;
+            count++;
+          }
         } else {
           const quarter = quarterFilter.toLowerCase();
-          const quarterValue = g[quarter];
-          if (quarterValue && quarterValue > 0) {
+          const quarterValue = Number(g[quarter]);
+          if (!isNaN(quarterValue) && quarterValue > 0) {
             total += quarterValue;
             count++;
           }
@@ -243,7 +306,7 @@ export default function StaffDashboard() {
     const subjectMap = {};
     
     filteredGrades.forEach(grade => {
-      const subject = grade.subject;
+      const subject = grade.subject?.trim();
       if (!subject) return;
       
       if (!subjectMap[subject]) {
@@ -256,20 +319,28 @@ export default function StaffDashboard() {
         };
       }
       
-      if (grade.q1 && grade.q1 > 0) subjectMap[subject].q1.push(grade.q1);
-      if (grade.q2 && grade.q2 > 0) subjectMap[subject].q2.push(grade.q2);
-      if (grade.q3 && grade.q3 > 0) subjectMap[subject].q3.push(grade.q3);
-      if (grade.q4 && grade.q4 > 0) subjectMap[subject].q4.push(grade.q4);
+      const q1 = Number(grade.q1);
+      const q2 = Number(grade.q2);
+      const q3 = Number(grade.q3);
+      const q4 = Number(grade.q4);
+      
+      if (!isNaN(q1) && q1 > 0) subjectMap[subject].q1.push(q1);
+      if (!isNaN(q2) && q2 > 0) subjectMap[subject].q2.push(q2);
+      if (!isNaN(q3) && q3 > 0) subjectMap[subject].q3.push(q3);
+      if (!isNaN(q4) && q4 > 0) subjectMap[subject].q4.push(q4);
     });
     
     // Convert to array with averaged values
-    const aggregatedData = Object.values(subjectMap).map(subj => ({
-      subject: subj.subject,
-      q1: subj.q1.length > 0 ? subj.q1.reduce((a, b) => a + b, 0) / subj.q1.length : 0,
-      q2: subj.q2.length > 0 ? subj.q2.reduce((a, b) => a + b, 0) / subj.q2.length : 0,
-      q3: subj.q3.length > 0 ? subj.q3.reduce((a, b) => a + b, 0) / subj.q3.length : 0,
-      q4: subj.q4.length > 0 ? subj.q4.reduce((a, b) => a + b, 0) / subj.q4.length : 0,
-    }));
+    const aggregatedData = Object.values(subjectMap)
+      .filter(subj => subj.q1.length > 0 || subj.q2.length > 0 || subj.q3.length > 0 || subj.q4.length > 0)
+      .map(subj => ({
+        subject: subj.subject,
+        q1: subj.q1.length > 0 ? parseFloat((subj.q1.reduce((a, b) => a + b, 0) / subj.q1.length).toFixed(1)) : 0,
+        q2: subj.q2.length > 0 ? parseFloat((subj.q2.reduce((a, b) => a + b, 0) / subj.q2.length).toFixed(1)) : 0,
+        q3: subj.q3.length > 0 ? parseFloat((subj.q3.reduce((a, b) => a + b, 0) / subj.q3.length).toFixed(1)) : 0,
+        q4: subj.q4.length > 0 ? parseFloat((subj.q4.reduce((a, b) => a + b, 0) / subj.q4.length).toFixed(1)) : 0,
+      }))
+      .sort((a, b) => a.subject.localeCompare(b.subject));
     
     return aggregatedData;
   };
@@ -286,21 +357,24 @@ export default function StaffDashboard() {
     }
 
     let filteredAttendance = attendance.filter(a => {
+      if (!a.date) return false;
       const recordDate = new Date(a.date);
-      return recordDate >= startDate && recordDate <= now;
+      return !isNaN(recordDate.getTime()) && recordDate >= startDate && recordDate <= now;
     });
 
     // Apply grade and section filters
     if (gradeLevelFilter !== 'all') {
-      filteredAttendance = filteredAttendance.filter(a => 
-        a.studentId?.gradeLevel === gradeLevelFilter
-      );
+      filteredAttendance = filteredAttendance.filter(a => {
+        const student = typeof a.studentId === 'object' ? a.studentId : null;
+        return student?.gradeLevel === gradeLevelFilter;
+      });
     }
     
     if (sectionFilter !== 'all') {
-      filteredAttendance = filteredAttendance.filter(a => 
-        a.studentId?.section === sectionFilter
-      );
+      filteredAttendance = filteredAttendance.filter(a => {
+        const student = typeof a.studentId === 'object' ? a.studentId : null;
+        return student?.section === sectionFilter;
+      });
     }
 
     // Calculate totals for pie chart
@@ -312,13 +386,14 @@ export default function StaffDashboard() {
     };
 
     filteredAttendance.forEach(a => {
-      if (a.status === 'present') {
+      const status = a.status?.toLowerCase();
+      if (status === 'present') {
         totals.present++;
-      } else if (a.status === 'absent') {
+      } else if (status === 'absent') {
         totals.absent++;
-      } else if (a.status === 'late') {
+      } else if (status === 'late') {
         totals.late++;
-      } else if (a.status === 'excused') {
+      } else if (status === 'excused') {
         totals.excused++;
       }
     });
@@ -612,6 +687,14 @@ export default function StaffDashboard() {
             </div>
           </>
         )}
+
+        {/* Toast Notification */}
+        <Toast
+          isOpen={toast.isOpen}
+          message={toast.message}
+          type={toast.type}
+          onClose={() => setToast({ ...toast, isOpen: false })}
+        />
       </ModernSidebar>
     </ProtectedRoute>
   );

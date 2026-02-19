@@ -22,6 +22,9 @@ export function AuthProvider({ children }) {
       if (token) {
         const { data } = await authAPI.getMe();
         setUser(data);
+        try {
+          localStorage.setItem('user', JSON.stringify(data));
+        } catch (_) {}
       }
     } catch (error) {
       console.error('Auth check failed:', error);
@@ -62,21 +65,26 @@ export function AuthProvider({ children }) {
   const register = async (formData) => {
     try {
       const { data } = await authAPI.register(formData);
-      
-      // Store token and user
       localStorage.setItem('token', data.token);
       localStorage.setItem('user', JSON.stringify(data));
       setUser(data);
-
-      // Redirect to student dashboard
       router.push('/student/dashboard');
-
       return { success: true };
     } catch (error) {
-      return { 
-        success: false, 
-        error: error.response?.data?.message || 'Registration failed' 
-      };
+      return { success: false, error: error.response?.data?.message || 'Registration failed' };
+    }
+  };
+
+  const registerStaff = async (formData) => {
+    try {
+      const { data } = await authAPI.registerStaff(formData);
+      localStorage.setItem('token', data.token);
+      localStorage.setItem('user', JSON.stringify(data));
+      setUser(data);
+      router.push('/staff/dashboard');
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: error.response?.data?.message || 'Faculty registration failed' };
     }
   };
 
@@ -93,6 +101,7 @@ export function AuthProvider({ children }) {
     loading,
     login,
     register,
+    registerStaff,
     logout,
     isAuthenticated: !!user,
   };

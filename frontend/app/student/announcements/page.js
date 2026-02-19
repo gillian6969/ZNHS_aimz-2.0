@@ -26,21 +26,28 @@ export default function StudentAnnouncements() {
   const [toast, setToast] = useState({ isOpen: false, message: '', type: 'success' });
 
   useEffect(() => {
-    if (user?.classId) {
-      fetchAnnouncements();
-    } else {
-      setLoading(false);
-    }
+    fetchAnnouncements();
   }, [user]);
 
   const fetchAnnouncements = async () => {
     try {
-      // Get announcements for student's class
-      const { data } = await announcementAPI.getAll({ classId: user.classId });
-      setAnnouncements(data);
+      const res = await announcementAPI.getAll();
+      const list = Array.isArray(res?.data) ? res.data : (res?.data?.data ?? []);
+      setAnnouncements(list.map(a => ({
+        ...a,
+        _id: a._id ?? a.id,
+        createdBy: a.createdBy ?? a.creator ?? null,
+        classId: a.classId ?? (typeof a.classId === 'object' ? a.classId : null),
+        subject: (a.subject && String(a.subject).trim()) ? String(a.subject).trim() : null,
+      })));
     } catch (error) {
       console.error('Error fetching announcements:', error);
-      setToast({ isOpen: true, message: 'Failed to load announcements', type: 'error' });
+      setAnnouncements([]);
+      setToast({
+        isOpen: true,
+        message: error.response?.data?.message || 'Failed to load announcements',
+        type: 'error',
+      });
     } finally {
       setLoading(false);
     }
@@ -64,12 +71,6 @@ export default function StudentAnnouncements() {
       <ModernSidebar menuItems={studentMenu} pageTitle="Announcements">
         {loading ? (
           <Loading />
-        ) : !user?.classId ? (
-          <div className="card text-center py-12">
-            <Icon name="warning" className="w-12 h-12 text-gray-400 mx-auto mb-3" />
-            <p className="text-gray-500">You are not assigned to any class yet.</p>
-            <p className="text-xs text-gray-400 mt-1">Please contact your administrator.</p>
-          </div>
         ) : (
           <>
             {announcements.length > 0 ? (
@@ -81,17 +82,27 @@ export default function StudentAnnouncements() {
                         <Icon name="announcement" className="w-6 h-6 text-white" />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-3 mb-2">
+                        <div className="flex items-center gap-3 mb-2 flex-wrap">
                           <h3 className="font-bold text-lg text-gray-900">{announcement.title}</h3>
                           <span className={`badge ${getPriorityColor(announcement.priority)} flex-shrink-0`}>
                             {announcement.priority}
                           </span>
+                          {announcement.subject && (
+                            <span className="badge-info flex-shrink-0">
+                              <Icon name="book" className="w-3.5 h-3.5 inline mr-1 align-middle" />
+                              {announcement.subject}
+                            </span>
+                          )}
                         </div>
                         <p className="text-base text-gray-700 mb-3 whitespace-pre-wrap">{announcement.body}</p>
-                        <div className="flex items-center gap-4 text-sm text-gray-500">
+                        <div className="flex items-center gap-4 text-sm text-gray-500 flex-wrap">
                           <span className="flex items-center gap-1">
                             <Icon name="user" className="w-4 h-4" />
                             {announcement.createdBy?.name || 'Teacher'}
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <Icon name="book" className="w-4 h-4" />
+                            <strong className="text-gray-600">Subject:</strong> {announcement.subject || '—'}
                           </span>
                           <span className="flex items-center gap-1">
                             <Icon name="calendar" className="w-4 h-4" />
@@ -106,7 +117,7 @@ export default function StudentAnnouncements() {
                           {announcement.classId && (
                             <span className="flex items-center gap-1">
                               <Icon name="class" className="w-4 h-4" />
-                              {announcement.classId.className || 'All Classes'}
+                              {announcement.classId.className || `${announcement.classId.gradeLevel || ''}${announcement.classId.section ? ' - ' + announcement.classId.section : ''}` || 'All Classes'}
                             </span>
                           )}
                         </div>

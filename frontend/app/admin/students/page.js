@@ -1,25 +1,26 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import ModernSidebar from '@/components/ModernSidebar';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import Modal from '@/components/Modal';
 import ConfirmModal from '@/components/ConfirmModal';
 import Icon from '@/components/Icon';
 import Toast from '@/components/Toast';
-import { studentAPI, gradeAPI, attendanceAPI } from '@/utils/api';
+import Pagination, { ROWS_OPTIONS } from '@/components/Pagination';
+import { studentAPI, gradeAPI, attendanceAPI, studentRegistryAPI } from '@/utils/api';
 import Loading from '@/components/Loading';
-import { GRADE_LEVELS, SECTIONS } from '@/utils/constants';
+import { SECTIONS, GRADE_LEVELS, SECTIONS_BY_GRADE } from '@/utils/constants';
 
 const adminMenu = [
   { label: 'Dashboard', href: '/admin/dashboard', iconName: 'dashboard' },
   { label: 'Students', href: '/admin/students', iconName: 'users' },
-  { label: 'Staff', href: '/admin/staff', iconName: 'teacher' },
+  { label: 'Faculty', href: '/admin/staff', iconName: 'teacher' },
   { label: 'Classes', href: '/admin/classes', iconName: 'class' },
   { label: 'Events', href: '/admin/events', iconName: 'event' },
   { label: 'Grades', href: '/admin/grades', iconName: 'grades' },
   { label: 'Attendance', href: '/admin/attendance', iconName: 'calendar' },
-  { label: 'Profile', href: '/staff/profile', iconName: 'user' },
+  { label: 'Profile', href: '/admin/profile', iconName: 'user' },
   { label: 'Log Out', action: 'logout', iconName: 'logout' },
 ];
 
@@ -27,7 +28,6 @@ export default function AdminStudents() {
   const [students, setStudents] = useState([]);
   const [filteredStudents, setFilteredStudents] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [isModalOpen, setIsModalOpen] = useState(false);
   const [isViewModalOpen, setIsViewModalOpen] = useState(false);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState(null);
@@ -41,26 +41,47 @@ export default function AdminStudents() {
   });
   const [sortBy, setSortBy] = useState('name');
   const [sortOrder, setSortOrder] = useState('asc');
-  const [showFilters, setShowFilters] = useState(false);
   const [toast, setToast] = useState({ isOpen: false, message: '', type: 'success' });
-  const [formData, setFormData] = useState({
-    name: '',
-    email: '',
-    idNumber: '',
-    password: '',
-    gradeLevel: 'Grade 7',
-    section: '',
-    contact: '',
-    address: '',
-  });
+  const [regPage, setRegPage] = useState(1);
+  const [regPageSize, setRegPageSize] = useState(25);
+  const [idsPage, setIdsPage] = useState(1);
+  const [idsPageSize, setIdsPageSize] = useState(25);
+
+  // Main tab: 'registered' = students table, 'not-registered' = registry IDs not yet registered
+  const [pageTab, setPageTab] = useState('registered');
+  const [notRegistered, setNotRegistered] = useState([]);
+  const [idsLoading, setIdsLoading] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [idsSortBy, setIdsSortBy] = useState('yearLevel');
+  const [idsSortOrder, setIdsSortOrder] = useState('asc');
+  const [filterYear, setFilterYear] = useState('');
+  const [filterSection, setFilterSection] = useState('');
+  const [idsSearch, setIdsSearch] = useState('');
+  const [showAddIdModal, setShowAddIdModal] = useState(false);
+  const [addIdForm, setAddIdForm] = useState({ id_number: '', name: '', year_level: '', section: '' });
+  const [registryDeleteTarget, setRegistryDeleteTarget] = useState(null);
+  const fileInputRef = useRef(null);
+
+  const fetchNotRegistered = () => studentRegistryAPI.getNotRegistered({ sortBy: idsSortBy, sortOrder: idsSortOrder, yearLevel: filterYear || undefined, section: filterSection || undefined, search: idsSearch || undefined }).then((r) => setNotRegistered(r.data || []));
 
   useEffect(() => {
     fetchStudents();
   }, []);
 
   useEffect(() => {
+    if (pageTab !== 'not-registered') return;
+    let cancelled = false;
+    setIdsLoading(true);
+    fetchNotRegistered().finally(() => { if (!cancelled) setIdsLoading(false); });
+    return () => { cancelled = true; };
+  }, [pageTab, idsSortBy, idsSortOrder, filterYear, filterSection, idsSearch]);
+
+  useEffect(() => {
     applyFilters();
   }, [filters, sortBy, sortOrder, students]);
+
+  useEffect(() => { setRegPage(1); }, [filteredStudents.length]);
+  useEffect(() => { setIdsPage(1); }, [notRegistered.length]);
 
   const fetchStudents = async () => {
     try {
@@ -126,31 +147,11 @@ export default function AdminStudents() {
     setFilteredStudents(filtered);
   };
 
-  const handleChange = (e) => {
-    setFormData({
-      ...formData,
-      [e.target.name]: e.target.value,
-    });
-  };
-
   const handleFilterChange = (e) => {
     setFilters({
       ...filters,
       [e.target.name]: e.target.value,
     });
-  };
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    try {
-      await studentAPI.create(formData);
-      setToast({ isOpen: true, message: 'Student created successfully! ✓', type: 'success' });
-      setIsModalOpen(false);
-      resetForm();
-      fetchStudents();
-    } catch (error) {
-      setToast({ isOpen: true, message: error.response?.data?.message || 'Failed to create student', type: 'error' });
-    }
   };
 
   const handleDelete = async () => {
@@ -191,21 +192,52 @@ export default function AdminStudents() {
     setIsDeleteModalOpen(true);
   };
 
-  const resetForm = () => {
-    setFormData({
-      name: '',
-      email: '',
-      idNumber: '',
-      password: '',
-      gradeLevel: GRADE_LEVELS[0],
-      section: '',
-      contact: '',
-      address: '',
-    });
-  };
-
   const clearFilters = () => {
     setFilters({ grade: '', section: '', search: '' });
+  };
+
+  const handleUploadIds = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const { data } = await studentRegistryAPI.importCsv(formData);
+      setToast({ isOpen: true, message: `Imported: ${data.imported}, Skipped: ${data.skipped}`, type: 'success' });
+      fetchNotRegistered();
+    } catch (err) {
+      setToast({ isOpen: true, message: err.response?.data?.message || 'Import failed', type: 'error' });
+    } finally {
+      setUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleAddId = async (e) => {
+    e.preventDefault();
+    if (!addIdForm.id_number?.trim()) return;
+    try {
+      await studentRegistryAPI.addOne(addIdForm);
+      setToast({ isOpen: true, message: 'ID added to registry', type: 'success' });
+      setShowAddIdModal(false);
+      setAddIdForm({ id_number: '', name: '', year_level: '', section: '' });
+      fetchNotRegistered();
+    } catch (err) {
+      setToast({ isOpen: true, message: err.response?.data?.message || 'Add failed', type: 'error' });
+    }
+  };
+
+  const handleRemoveFromRegistry = async () => {
+    if (!registryDeleteTarget) return;
+    try {
+      await studentRegistryAPI.removeOne(registryDeleteTarget.id);
+      setToast({ isOpen: true, message: 'Removed from registry', type: 'success' });
+      setRegistryDeleteTarget(null);
+      fetchNotRegistered();
+    } catch (err) {
+      setToast({ isOpen: true, message: err.response?.data?.message || 'Remove failed', type: 'error' });
+    }
   };
 
   const handleSortChange = (field) => {
@@ -217,302 +249,277 @@ export default function AdminStudents() {
     }
   };
 
+  const idsSections = filterYear ? (SECTIONS_BY_GRADE[filterYear] || []) : [];
+  const regSections = filters.grade ? (SECTIONS_BY_GRADE[filters.grade] || []) : [];
+
   return (
     <ProtectedRoute allowedRoles={['admin']}>
       <ModernSidebar menuItems={adminMenu} pageTitle="Manage Students">
-        <div className="flex justify-end items-center mb-5">
-          <button onClick={() => setIsModalOpen(true)} className="btn-primary flex items-center gap-2">
-            <Icon name="add" className="w-4 h-4" />
-            Add Student
+        <div className="flex gap-2 mb-4">
+          <button
+            type="button"
+            onClick={() => setPageTab('registered')}
+            className={`px-4 py-2 rounded-xl font-medium transition-all ${pageTab === 'registered' ? 'bg-blue-600 text-white shadow' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}`}
+          >
+            Registered
+          </button>
+          <button
+            type="button"
+            onClick={() => setPageTab('not-registered')}
+            className={`px-4 py-2 rounded-xl font-medium transition-all ${pageTab === 'not-registered' ? 'bg-blue-600 text-white shadow' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}`}
+          >
+            Not registered
           </button>
         </div>
 
-        {loading ? (
+        {pageTab === 'registered' && (loading ? (
           <Loading />
         ) : (
           <>
-            {/* Students Table */}
-            <div className="table-container">
-              {/* Filter Toggle Button - Attached to table */}
-              <div className="flex justify-between items-center mb-3 pb-3 border-b">
-                <div className="flex items-center gap-2">
-                  <h3 className="text-lg font-semibold">Students</h3>
-                  <span className="text-xs text-gray-500">
-                    ({filteredStudents.length} of {students.length})
-                  </span>
-                </div>
-                <button
-                  onClick={() => setShowFilters(!showFilters)}
-                  className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
-                  title={showFilters ? "Hide Filters" : "Show Filters"}
-                >
-                  <Icon name="more" className="w-5 h-5 text-gray-600" />
-                </button>
-              </div>
-
-              {/* Collapsible Filters */}
-              {showFilters && (
-                <div className="mb-4 p-4 bg-gray-50 rounded-lg border border-gray-200">
-                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-3">
-                    <div>
-                      <label className="input-label">Grade Level</label>
-                      <select
-                        name="grade"
-                        value={filters.grade}
-                        onChange={handleFilterChange}
-                        className="input-field"
-                      >
-                        <option value="">All Grades</option>
-                        {['Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12'].map(grade => (
-                          <option key={grade} value={grade}>{grade}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                  <label className="input-label">Section</label>
-                  <select
-                    name="section"
-                    value={filters.section}
-                    onChange={handleFilterChange}
-                    className="input-field"
-                  >
-                    <option value="">All Sections</option>
-                    {SECTIONS.map(section => (
-                      <option key={section} value={section}>{section}</option>
-                    ))}
-                  </select>
-                    </div>
-                    <div>
-                      <label className="input-label">Search</label>
-                      <input
-                        type="text"
-                        name="search"
-                        value={filters.search}
-                        onChange={handleFilterChange}
-                        className="input-field"
-                        placeholder="Name, ID, or email..."
-                      />
-                    </div>
-                    <div className="flex items-end">
-                      <button onClick={clearFilters} className="btn-outline w-full">
-                        Clear Filters
-                      </button>
-                    </div>
+            {/* Students Table - Card + Toolbar + Table */}
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+              {/* Toolbar: search, filters, sort - single row */}
+              <div className="p-4 border-b border-gray-200 bg-gray-50/60">
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex-1 min-w-[180px]">
+                    <input
+                      type="text"
+                      name="search"
+                      value={filters.search}
+                      onChange={handleFilterChange}
+                      className="input-field py-2 text-sm"
+                      placeholder="Name, ID, or email..."
+                    />
                   </div>
-                  <div className="flex items-center gap-3">
-                    <label className="input-label text-sm">Sort by:</label>
-                    <select
-                      value={sortBy}
-                      onChange={(e) => handleSortChange(e.target.value)}
-                      className="input-field text-sm"
-                    >
+                  <div className="w-36">
+                    <select name="grade" value={filters.grade} onChange={(e) => setFilters({ ...filters, grade: e.target.value, section: '' })} className="input-field py-2 text-sm">
+                      <option value="">All</option>
+                      {GRADE_LEVELS.map(grade => (
+                        <option key={grade} value={grade}>{grade}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="w-36">
+                    <select name="section" value={filters.section} onChange={handleFilterChange} className="input-field py-2 text-sm" disabled={!filters.grade}>
+                      <option value="">All</option>
+                      {regSections.map(section => (
+                        <option key={section} value={section}>{section}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="w-32">
+                    <select value={sortBy} onChange={(e) => handleSortChange(e.target.value)} className="input-field py-2 text-sm">
                       <option value="name">Name</option>
-                      <option value="idNumber">ID Number</option>
+                      <option value="idNumber">ID</option>
                       <option value="grade">Grade</option>
                       <option value="section">Section</option>
                     </select>
-                    <button
-                      onClick={() => setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')}
-                      className="btn-outline flex items-center gap-1 text-sm px-3 py-1.5"
-                      title={`Sort ${sortOrder === 'asc' ? 'Descending' : 'Ascending'}`}
-                    >
-                      <Icon name={sortOrder === 'asc' ? 'arrow-up' : 'arrow-down'} className="w-4 h-4" />
-                      {sortOrder === 'asc' ? 'Asc' : 'Desc'}
-                    </button>
-                    <button onClick={clearFilters} className="btn-outline text-sm px-3 py-1.5 ml-auto">
-                      Clear All
-                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')}
+                    className="btn-outline py-2 px-3 text-sm flex items-center gap-1"
+                    title={sortOrder === 'asc' ? 'Descending' : 'Ascending'}
+                  >
+                    <Icon name={sortOrder === 'asc' ? 'arrow-up' : 'arrow-down'} className="w-4 h-4" />
+                    {sortOrder === 'asc' ? 'A→Z' : 'Z→A'}
+                  </button>
+                  <button type="button" onClick={clearFilters} className="btn-outline py-2 px-3 text-sm">
+                    Clear
+                  </button>
+                  <div className="w-20">
+                    <select value={regPageSize} onChange={(e) => { setRegPageSize(Number(e.target.value)); setRegPage(1); }} className="input-field py-2 text-sm">
+                      {ROWS_OPTIONS.map((n) => <option key={n} value={n}>{n}</option>)}
+                    </select>
                   </div>
                 </div>
-              )}
+              </div>
 
-              <table>
-                <thead>
-                  <tr>
-                    <th>ID Number</th>
-                    <th>Name</th>
-                    <th>Grade</th>
-                    <th>Section</th>
-                    <th>Email</th>
-                    <th>Contact</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredStudents.length > 0 ? (
-                    filteredStudents.map((student) => (
-                      <tr key={student._id}>
-                        <td className="font-medium">{student.idNumber}</td>
-                        <td>{student.name}</td>
-                        <td><span className="badge-info">{student.gradeLevel}</span></td>
-                        <td>{student.section || 'N/A'}</td>
-                        <td className="text-xs">{student.email}</td>
-                        <td className="text-xs">{student.contact || 'N/A'}</td>
-                        <td>
-                          <div className="flex gap-2">
-                            <button
-                              onClick={() => viewStudent(student)}
-                              className="p-1.5 hover:bg-blue-50 rounded transition-colors"
-                              title="View Details"
-                            >
-                              <Icon name="view" className="w-4 h-4 text-blue-600" />
-                            </button>
-                            <button
-                              onClick={() => openDeleteModal(student)}
-                              className="p-1.5 hover:bg-red-50 rounded transition-colors"
-                              title="Delete"
-                            >
-                              <Icon name="delete" className="w-4 h-4 text-red-600" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  ) : (
-                    <tr>
-                      <td colSpan="7" className="text-center py-8 text-gray-500">
-                        No students found
-                      </td>
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b border-gray-200 bg-gray-50/80">
+                      <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">ID</th>
+                      <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Name</th>
+                      <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Grade</th>
+                      <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Section</th>
+                      <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Email</th>
+                      <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Contact</th>
+                      <th className="py-2.5 px-4 text-right text-xs font-semibold text-gray-600 uppercase tracking-wider">Actions</th>
                     </tr>
-                  )}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {filteredStudents.length > 0 ? (
+                      filteredStudents.slice((regPage - 1) * regPageSize, regPage * regPageSize).map((student) => (
+                        <tr key={student._id} className="hover:bg-gray-50 transition-colors">
+                          <td className="py-3 px-4 font-medium text-gray-900">{student.idNumber}</td>
+                          <td className="py-3 px-4 text-gray-700">{student.name}</td>
+                          <td className="py-3 px-4"><span className="badge-info">{student.gradeLevel}</span></td>
+                          <td className="py-3 px-4 text-gray-600">{student.section || '—'}</td>
+                          <td className="py-3 px-4 text-sm text-gray-600">{student.email}</td>
+                          <td className="py-3 px-4 text-sm text-gray-500">{student.contact || '—'}</td>
+                          <td className="py-3 px-4 text-right">
+                            <div className="flex gap-1 justify-end">
+                              <button onClick={() => viewStudent(student)} className="p-2 hover:bg-blue-50 rounded-lg transition-colors" title="View"><Icon name="view" className="w-4 h-4 text-blue-600" /></button>
+                              <button onClick={() => openDeleteModal(student)} className="p-2 hover:bg-red-50 rounded-lg transition-colors" title="Delete"><Icon name="delete" className="w-4 h-4 text-red-600" /></button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan="7" className="text-center py-12 text-gray-500">No students found</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination totalItems={filteredStudents.length} pageSize={regPageSize} currentPage={regPage} onPageChange={setRegPage} onPageSizeChange={setRegPageSize} showRowsPerPage={false} />
             </div>
           </>
+        ))}
+
+        {pageTab === 'not-registered' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <input type="file" ref={fileInputRef} accept=".csv,.txt" className="hidden" onChange={handleUploadIds} disabled={uploading} />
+              <button type="button" onClick={() => fileInputRef.current?.click()} disabled={uploading} className="btn-primary flex items-center gap-2">
+                <Icon name="add" className="w-4 h-4" />{uploading ? 'Uploading...' : 'Upload CSV'}
+              </button>
+              <button type="button" onClick={() => setShowAddIdModal(true)} className="btn-outline flex items-center gap-2">
+                <Icon name="add" className="w-4 h-4" />Add ID manually
+              </button>
+            </div>
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+              <div className="p-4 border-b border-gray-200 bg-gray-50/60">
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex-1 min-w-[180px]">
+                    <input
+                      type="text"
+                      placeholder="Name, ID, or email..."
+                      value={idsSearch}
+                      onChange={(e) => setIdsSearch(e.target.value)}
+                      className="input-field py-2 text-sm"
+                    />
+                  </div>
+                  <div className="w-36">
+                    <select value={filterYear} onChange={(e) => { setFilterYear(e.target.value); setFilterSection(''); }} className="input-field py-2 text-sm">
+                      <option value="">All</option>
+                      {GRADE_LEVELS.map((g) => <option key={g} value={g}>{g}</option>)}
+                    </select>
+                  </div>
+                  <div className="w-36">
+                    <select value={filterSection} onChange={(e) => setFilterSection(e.target.value)} className="input-field py-2 text-sm" disabled={!filterYear}>
+                      <option value="">All</option>
+                      {idsSections.map((s) => <option key={s} value={s}>{s}</option>)}
+                    </select>
+                  </div>
+                  <div className="w-32">
+                    <select value={idsSortBy} onChange={(e) => setIdsSortBy(e.target.value)} className="input-field py-2 text-sm">
+                      <option value="yearLevel">Year level</option>
+                      <option value="idNumber">ID</option>
+                      <option value="name">Name</option>
+                      <option value="section">Section</option>
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIdsSortOrder(idsSortOrder === 'asc' ? 'desc' : 'asc')}
+                    className="btn-outline py-2 px-3 text-sm flex items-center gap-1"
+                    title={idsSortOrder === 'asc' ? 'Descending' : 'Ascending'}
+                  >
+                    <Icon name={idsSortOrder === 'asc' ? 'arrow-up' : 'arrow-down'} className="w-4 h-4" />
+                    {idsSortOrder === 'asc' ? 'A→Z' : 'Z→A'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setIdsSearch(''); setFilterYear(''); setFilterSection(''); }}
+                    className="btn-outline py-2 px-3 text-sm"
+                  >
+                    Clear
+                  </button>
+                  <div className="w-20">
+                    <select value={idsPageSize} onChange={(e) => { setIdsPageSize(Number(e.target.value)); setIdsPage(1); }} className="input-field py-2 text-sm">
+                      {ROWS_OPTIONS.map((n) => <option key={n} value={n}>{n}</option>)}
+                    </select>
+                  </div>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead>
+                    <tr className="border-b border-gray-200 bg-gray-50/80">
+                      <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">ID</th>
+                      <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Name</th>
+                      <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Year level</th>
+                      <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Section</th>
+                      <th className="py-2.5 px-4 text-right text-xs font-semibold text-gray-600 uppercase tracking-wider">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {idsLoading ? (
+                      <tr><td colSpan={5} className="px-4 py-8 text-center text-gray-500">Loading...</td></tr>
+                    ) : notRegistered.length === 0 ? (
+                      <tr><td colSpan={5} className="px-4 py-8 text-center text-gray-500">No records</td></tr>
+                    ) : (
+                      notRegistered.slice((idsPage - 1) * idsPageSize, idsPage * idsPageSize).map((row) => (
+                        <tr key={row.id || row._id} className="hover:bg-gray-50">
+                          <td className="px-4 py-3 font-medium text-gray-900">{row.idNumber || row.id_number}</td>
+                          <td className="px-4 py-3 text-gray-700">{row.name || '—'}</td>
+                          <td className="px-4 py-3 text-gray-700">{row.gradeLevel || row.yearLevel || '—'}</td>
+                          <td className="px-4 py-3 text-gray-700">{row.section || '—'}</td>
+                          <td className="px-4 py-2">
+                            <button type="button" onClick={() => setRegistryDeleteTarget(row)} className="text-red-600 hover:text-red-800 text-sm font-medium">Remove</button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination totalItems={notRegistered.length} pageSize={idsPageSize} currentPage={idsPage} onPageChange={setIdsPage} onPageSizeChange={setIdsPageSize} showRowsPerPage={false} />
+            </div>
+          </div>
         )}
 
-        {/* Add Student Modal */}
-        <Modal
-          isOpen={isModalOpen}
-          onClose={() => {
-            setIsModalOpen(false);
-            resetForm();
-          }}
-          title="Add New Student"
-        >
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="input-label">Full Name *</label>
-              <input
-                type="text"
-                name="name"
-                value={formData.name}
-                onChange={handleChange}
-                className="input-field"
-                required
-              />
+        {/* Add Student ID Modal */}
+        {showAddIdModal && (
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" onClick={() => setShowAddIdModal(false)}>
+            <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6" onClick={(e) => e.stopPropagation()}>
+              <h3 className="text-lg font-semibold mb-4">Add student ID manually</h3>
+              <form onSubmit={handleAddId} className="space-y-3">
+                <div>
+                  <label className="input-label">ID Number *</label>
+                  <input type="text" value={addIdForm.id_number} onChange={(e) => setAddIdForm({ ...addIdForm, id_number: e.target.value })} className="input-field" required placeholder="e.g. 2024-001" />
+                </div>
+                <div>
+                  <label className="input-label">Name</label>
+                  <input type="text" value={addIdForm.name} onChange={(e) => setAddIdForm({ ...addIdForm, name: e.target.value })} className="input-field" placeholder="Optional" />
+                </div>
+                <div>
+                  <label className="input-label">Year level</label>
+                  <select value={addIdForm.year_level} onChange={(e) => setAddIdForm({ ...addIdForm, year_level: e.target.value })} className="input-field">
+                    <option value="">Select</option>
+                    {GRADE_LEVELS.map((g) => <option key={g} value={g}>{g}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="input-label">Section</label>
+                  <select value={addIdForm.section} onChange={(e) => setAddIdForm({ ...addIdForm, section: e.target.value })} className="input-field">
+                    <option value="">Select</option>
+                    {(addIdForm.year_level ? SECTIONS_BY_GRADE[addIdForm.year_level] || [] : []).map((s) => <option key={s} value={s}>{s}</option>)}
+                  </select>
+                </div>
+                <div className="flex gap-2 pt-2">
+                  <button type="submit" className="btn-primary flex-1">Add</button>
+                  <button type="button" onClick={() => setShowAddIdModal(false)} className="btn-outline flex-1">Cancel</button>
+                </div>
+              </form>
             </div>
+          </div>
+        )}
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="input-label">ID Number *</label>
-                <input
-                  type="text"
-                  name="idNumber"
-                  value={formData.idNumber}
-                  onChange={handleChange}
-                  className="input-field"
-                  required
-                />
-              </div>
-              <div>
-                <label className="input-label">Password *</label>
-                <input
-                  type="password"
-                  name="password"
-                  value={formData.password}
-                  onChange={handleChange}
-                  className="input-field"
-                  required
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="input-label">Email *</label>
-              <input
-                type="email"
-                name="email"
-                value={formData.email}
-                onChange={handleChange}
-                className="input-field"
-                required
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="input-label">Grade Level *</label>
-                <select
-                  name="gradeLevel"
-                  value={formData.gradeLevel}
-                  onChange={handleChange}
-                  className="input-field"
-                  required
-                >
-                  {['Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12'].map(grade => (
-                    <option key={grade} value={grade}>{grade}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="input-label">Section *</label>
-                <select
-                  name="section"
-                  value={formData.section}
-                  onChange={handleChange}
-                  className="input-field"
-                  required
-                >
-                  <option value="">Select Section</option>
-                  {SECTIONS.map(section => (
-                    <option key={section} value={section}>{section}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label className="input-label">Contact Number</label>
-              <input
-                type="text"
-                name="contact"
-                value={formData.contact}
-                onChange={handleChange}
-                className="input-field"
-                placeholder="09XXXXXXXXX"
-              />
-            </div>
-
-            <div>
-              <label className="input-label">Address</label>
-              <textarea
-                name="address"
-                value={formData.address}
-                onChange={handleChange}
-                className="input-field"
-                rows="2"
-                placeholder="Complete address"
-              />
-            </div>
-
-            <div className="flex gap-3 pt-3">
-              <button type="submit" className="btn-primary flex-1">
-                Add Student
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsModalOpen(false);
-                  resetForm();
-                }}
-                className="btn-outline flex-1"
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        </Modal>
+        <ConfirmModal isOpen={!!registryDeleteTarget} onClose={() => setRegistryDeleteTarget(null)} onConfirm={handleRemoveFromRegistry} title="Remove from registry?" message={registryDeleteTarget ? `Remove ID ${registryDeleteTarget.idNumber || registryDeleteTarget.id_number}? They will no longer be able to register.` : ''} type="danger" />
 
         {/* View Student Modal */}
         <Modal
@@ -582,17 +589,6 @@ export default function AdminStudents() {
                 ) : studentGrades.length > 0 ? (
                   <div className="table-container">
                     <table>
-                      <thead>
-                        <tr>
-                          <th>Subject</th>
-                          <th className="text-center">Q1</th>
-                          <th className="text-center">Q2</th>
-                          <th className="text-center">Q3</th>
-                          <th className="text-center">Q4</th>
-                          <th className="text-center">Final</th>
-                          <th className="text-center">Status</th>
-                        </tr>
-                      </thead>
                       <tbody>
                         {studentGrades.map((grade) => (
                           <tr key={grade._id}>
@@ -663,13 +659,6 @@ export default function AdminStudents() {
                     
                     <div className="table-container">
                       <table>
-                        <thead>
-                          <tr>
-                            <th>Date</th>
-                            <th>Status</th>
-                            <th>Remarks</th>
-                          </tr>
-                        </thead>
                         <tbody>
                           {studentAttendance.slice(0, 10).map((record) => (
                             <tr key={record._id}>

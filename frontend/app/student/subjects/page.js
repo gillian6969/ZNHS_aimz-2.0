@@ -1,13 +1,14 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import ModernSidebar from '@/components/ModernSidebar';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import Modal from '@/components/Modal';
 import Icon from '@/components/Icon';
 import Toast from '@/components/Toast';
+import Pagination, { ROWS_OPTIONS } from '@/components/Pagination';
 import { useAuth } from '@/context/AuthContext';
-import { materialAPI, submissionAPI } from '@/utils/api';
+import { materialAPI, submissionAPI, classAPI } from '@/utils/api';
 import Loading from '@/components/Loading';
 
 const studentMenu = [
@@ -32,23 +33,82 @@ export default function StudentSubjects() {
   const [file, setFile] = useState(null);
   const [comments, setComments] = useState('');
   const [toast, setToast] = useState({ isOpen: false, message: '', type: 'success' });
+  const [selectedSubject, setSelectedSubject] = useState('');
+  const [search, setSearch] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [sortDropdownOpen, setSortDropdownOpen] = useState(false);
+  const [sortBy, setSortBy] = useState('title');
+  const [sortOrder, setSortOrder] = useState('asc');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const sortDropdownRef = useRef(null);
 
   useEffect(() => {
-    if (user?.classId) {
-      fetchMaterials();
-    } else {
-      setLoading(false);
+    if (user) {
+      if (user.classId || (user.gradeLevel && user.section)) {
+        fetchMaterials();
+      } else {
+        setLoading(false);
+      }
     }
   }, [user]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [selectedSubject, search]);
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (sortDropdownRef.current && !sortDropdownRef.current.contains(e.target)) {
+        setSortDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
   const fetchMaterials = async () => {
     try {
-      const { data } = await materialAPI.getAll({ classId: user.classId });
-      setMaterials(data);
+      const currentUserId = user?._id || user?.id;
+      const classId = user?.classId || null;
+      
+      if (!currentUserId) {
+        setLoading(false);
+        return;
+      }
+      
+      // Try to fetch materials by classId first, or by gradeLevel/section if classId is missing
+      let materialsData = [];
+      if (classId) {
+        const { data } = await materialAPI.getAll({ classId });
+        materialsData = data || [];
+      } else if (user.gradeLevel && user.section) {
+        // If no classId, try to find class by gradeLevel and section
+        try {
+          const { data: classesData } = await classAPI.getAll();
+          const studentClass = Array.isArray(classesData) 
+            ? classesData.find(c => c.gradeLevel === user.gradeLevel && c.section === user.section)
+            : null;
+          if (studentClass && studentClass._id) {
+            const { data } = await materialAPI.getAll({ classId: studentClass._id });
+            materialsData = data || [];
+          }
+        } catch (error) {
+          console.error('Error fetching class for materials:', error);
+        }
+      }
+      
+      setMaterials(materialsData);
+      
+      // Extract unique subjects for filter
+      const uniqueSubjects = [...new Set(materialsData.map(m => m.subject).filter(Boolean))].sort();
+      if (uniqueSubjects.length > 0 && !selectedSubject) {
+        // Don't auto-select, let user choose
+      }
       
       // Fetch all student submissions and map by materialId
       try {
-        const { data: allSubmissions } = await submissionAPI.getStudentSubmissions(user._id);
+        const { data: allSubmissions } = await submissionAPI.getStudentSubmissions(currentUserId);
         const submissionsMap = {};
         if (allSubmissions && Array.isArray(allSubmissions)) {
           allSubmissions.forEach(submission => {
@@ -181,7 +241,7 @@ export default function StudentSubjects() {
       }
       
       // Use base URL without /api since uploads are served directly at /uploads
-      const baseUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000').replace('/api', '');
+      const baseUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001/api').replace('/api', '');
       const fileUrl = `${baseUrl}${cleanUrl}`;
       
       // Try to download using fetch (with credentials for authenticated files if needed)
@@ -220,7 +280,7 @@ export default function StudentSubjects() {
       if (!cleanUrl.startsWith('/')) {
         cleanUrl = '/' + cleanUrl;
       }
-      const baseUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000').replace('/api', '');
+      const baseUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001/api').replace('/api', '');
       const fileUrl = `${baseUrl}${cleanUrl}`;
       
       // Open in new tab as fallback
@@ -247,13 +307,75 @@ export default function StudentSubjects() {
     return 'file';
   };
 
+  const availableSubjects = useMemo(() => {
+    const subjects = new Set();
+    materials.forEach(m => {
+      if (m.subject) subjects.add(m.subject);
+    });
+    return Array.from(subjects).sort();
+  }, [materials]);
+
+  const filteredMaterials = useMemo(() => {
+    let list = [...materials];
+    
+    // Filter by selected subject
+    if (selectedSubject) {
+      list = list.filter(m => m.subject && m.subject.trim() === selectedSubject.trim());
+    }
+    
+    // Filter by search
+    if (search.trim()) {
+      const q = search.toLowerCase().trim();
+      list = list.filter(
+        (m) =>
+          (m.title && m.title.toLowerCase().includes(q)) ||
+          (m.description && m.description.toLowerCase().includes(q)) ||
+          (m.subject && m.subject.toLowerCase().includes(q))
+      );
+    }
+    
+    // Sort
+    list.sort((a, b) => {
+      let aVal, bVal;
+      if (sortBy === 'title') {
+        aVal = (a.title || '').toLowerCase();
+        bVal = (b.title || '').toLowerCase();
+      } else if (sortBy === 'subject') {
+        aVal = (a.subject || '').toLowerCase();
+        bVal = (b.subject || '').toLowerCase();
+      } else if (sortBy === 'date') {
+        aVal = new Date(a.createdAt || 0).getTime();
+        bVal = new Date(b.createdAt || 0).getTime();
+      } else {
+        aVal = (a.title || '').toLowerCase();
+        bVal = (b.title || '').toLowerCase();
+      }
+      return sortOrder === 'asc' ? (aVal < bVal ? -1 : aVal > bVal ? 1 : 0) : (bVal < aVal ? -1 : bVal > aVal ? 1 : 0);
+    });
+    
+    return list;
+  }, [materials, selectedSubject, search, sortBy, sortOrder]);
+
+  const paginatedMaterials = useMemo(
+    () => filteredMaterials.slice((page - 1) * pageSize, page * pageSize),
+    [filteredMaterials, page, pageSize]
+  );
+
+  const clearFilters = () => {
+    setSearch('');
+    setSelectedSubject('');
+    setPage(1);
+    setSearchOpen(false);
+    setSortDropdownOpen(false);
+  };
+
   return (
     <ProtectedRoute allowedRoles={['student']}>
       <ModernSidebar menuItems={studentMenu} pageTitle="Learning Material">
 
         {loading ? (
           <Loading />
-        ) : !user?.classId ? (
+        ) : !user?.classId && !(user?.gradeLevel && user?.section) ? (
           <div className="card text-center py-12">
             <Icon name="warning" className="w-12 h-12 text-gray-400 mx-auto mb-3" />
             <p className="text-gray-500">You are not assigned to any class yet.</p>
@@ -261,108 +383,213 @@ export default function StudentSubjects() {
           </div>
         ) : (
           <>
-            {materials.length > 0 ? (
-              <div className="space-y-4">
-                {materials.map((material) => (
-                  <div key={material._id} className="card hover:shadow-md transition-shadow">
-                    <div className="flex items-start justify-between gap-4">
-                      <div className="flex items-start gap-4 flex-1">
-                        <div className="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center flex-shrink-0">
-                          <Icon name={getFileIcon(material.fileType)} className="w-6 h-6 text-blue-600" />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2 mb-1">
-                            <h3 className="font-semibold truncate">{material.title}</h3>
-                            <span className="badge-info flex-shrink-0">{material.subject}</span>
-                            {material.type === 'assignment' && (
-                              <span className="badge-warning flex-shrink-0">Assignment</span>
-                            )}
-                            {material.type === 'assignment' && submissions[material._id] && (
-                              <>
-                                {(submissions[material._id].status === 'graded' || 
-                                  (typeof submissions[material._id].score === 'number' && submissions[material._id].score >= 0)) ? (
-                                  <span className="badge-success flex-shrink-0 flex items-center gap-1">
-                                  Checked
-                                  </span>
-                                ) : submissions[material._id].status === 'submitted' || submissions[material._id].status === 'late' ? (
-                                  <span className="badge-info flex-shrink-0">Submitted</span>
-                                ) : null}
-                              </>
-                            )}
-                          </div>
-                          <p className="text-sm text-gray-600 mb-2">{material.description}</p>
-                          <div className="flex items-center gap-3 text-xs text-gray-500 mb-2">
-                            <span className="flex items-center gap-1">
-                              <Icon name="calendar" className="w-3 h-3" />
-                              {new Date(material.createdAt).toLocaleDateString()}
-                            </span>
-                            {material.dueDate && (
-                              <span className="flex items-center gap-1 text-red-600 font-medium">
-                                <Icon name="warning" className="w-3 h-3" />
-                                Due: {new Date(material.dueDate).toLocaleDateString()}
-                              </span>
-                            )}
-                          </div>
-                          {material.type === 'assignment' && submissions[material._id] && 
-                            (submissions[material._id].status === 'graded' || 
-                             (typeof submissions[material._id].score === 'number' && submissions[material._id].score >= 0)) && (
-                              <div className="bg-green-50 border border-green-200 rounded-lg p-3 mt-2">
-                                <div className="flex items-center gap-3">
-                                  <div className="flex-1">
-                                    <p className="text-xs text-gray-600 mb-1">Your Grade</p>
-                                    <p className="text-lg font-bold text-green-700">
-                                      {typeof submissions[material._id].score === 'number' && submissions[material._id].score >= 0
-                                        ? `${submissions[material._id].score}/100` 
-                                        : 'N/A'}
-                                    </p>
-                                  </div>
-                                  {submissions[material._id].feedback && (
-                                    <div className="flex-1 border-l border-green-200 pl-3">
-                                      <p className="text-xs text-gray-600 mb-1">Teacher Feedback</p>
-                                      <p className="text-sm text-gray-700">{submissions[material._id].feedback}</p>
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                          )}
-                        </div>
+            {/* Subject Filter and Toolbar */}
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden mb-4">
+              <div className="px-3 py-3 border-b border-gray-200 bg-gray-50/60">
+                <div className="flex flex-wrap items-center gap-3">
+                  {availableSubjects.length > 0 && (
+                    <div className="flex-1 min-w-[12rem]">
+                      <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wider mb-2">Subject</label>
+                      <select
+                        value={selectedSubject}
+                        onChange={(e) => setSelectedSubject(e.target.value)}
+                        className="input-field py-2 text-sm w-full"
+                      >
+                        <option value="">All Subjects</option>
+                        {availableSubjects.map((subj) => (
+                          <option key={subj} value={subj}>{subj}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  <div className="flex items-center gap-2 ml-auto">
+                    {searchOpen ? (
+                      <div className="flex items-center gap-1 min-w-[8rem] max-w-[12rem]">
+                        <input
+                          type="text"
+                          value={search}
+                          onChange={(e) => setSearch(e.target.value)}
+                          placeholder="Search..."
+                          className="input-field py-1.5 px-2 text-xs flex-1"
+                          autoFocus
+                        />
+                        <button type="button" onClick={() => setSearchOpen(false)} className="p-1.5 text-gray-500 hover:text-gray-700" aria-label="Close search">
+                          <Icon name="close" className="w-5 h-5" />
+                        </button>
                       </div>
-                      <div className="flex gap-2 flex-shrink-0">
-                        <button
-                          onClick={() => openViewModal(material)}
-                          className="btn-secondary text-xs flex items-center gap-1"
-                        >
-                          <Icon name="view" className="w-4 h-4" />
-                          View
-                        </button>
-                        <button
-                          onClick={() => handleDownload(material)}
-                          className="btn-secondary text-xs flex items-center gap-1"
-                        >
-                          <Icon name="download" className="w-4 h-4" />
-                          Download
-                        </button>
-                        {material.type === 'assignment' && 
-                          (!submissions[material._id] || 
-                           (submissions[material._id].status !== 'graded' && 
-                            !(typeof submissions[material._id].score === 'number' && submissions[material._id].score >= 0))) && (
-                          <button
-                            onClick={() => openSubmitModal(material)}
-                            className="btn-primary text-xs flex items-center gap-1"
-                            disabled={submissions[material._id] && 
-                              (submissions[material._id].status === 'submitted' || 
-                               submissions[material._id].status === 'late') &&
-                              submissions[material._id].status !== 'graded' &&
-                              submissions[material._id].score === undefined}
-                          >
-                            <Icon name="upload" className="w-4 h-4" />
-                            {submissions[material._id] ? 'Resubmit' : 'Submit'}
+                    ) : (
+                      <button type="button" onClick={() => setSearchOpen(true)} className="p-1.5 text-gray-600 hover:text-gray-900 hover:bg-gray-200/80 rounded flex-shrink-0" title="Search" aria-label="Search">
+                        <Icon name="search" className="w-5 h-5" />
+                      </button>
+                    )}
+
+                    <div className="relative flex-shrink-0" ref={sortDropdownRef}>
+                      <button
+                        type="button"
+                        onClick={() => setSortDropdownOpen((o) => !o)}
+                        className="p-1.5 text-gray-600 hover:text-gray-900 hover:bg-gray-200/80 rounded flex items-center flex-shrink-0"
+                        title="Sort"
+                        aria-label="Sort"
+                      >
+                        <Icon name="sort" className="w-5 h-5" />
+                      </button>
+                      {sortDropdownOpen && (
+                        <div className="absolute right-0 top-full mt-1 py-2 w-56 bg-white rounded-lg shadow-lg border border-gray-200 z-30">
+                          <p className="px-3 py-1.5 text-xs font-semibold text-gray-500 uppercase tracking-wider">Sort by</p>
+                          {[
+                            { value: 'title', label: 'Title' },
+                            { value: 'subject', label: 'Subject' },
+                            { value: 'date', label: 'Date' },
+                          ].map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => { setSortBy(opt.value); }}
+                              className="w-full px-3 py-2 text-left text-sm flex items-center gap-2 hover:bg-gray-50"
+                            >
+                              <span className={`w-4 h-4 rounded-full border-2 flex-shrink-0 ${sortBy === opt.value ? 'border-blue-500 bg-blue-500' : 'border-gray-300'}`} />
+                              {opt.label}
+                            </button>
+                          ))}
+                          <div className="border-t border-gray-100 my-1" />
+                          <p className="px-3 py-1 text-xs text-gray-400">Direction</p>
+                          <button type="button" onClick={() => setSortOrder('asc')} className={`w-full px-3 py-2 text-left text-sm flex items-center gap-2 hover:bg-gray-50 ${sortOrder === 'asc' ? 'bg-gray-50' : ''}`}>
+                            <Icon name="arrow-up" className="w-4 h-4 text-gray-600" />
+                            Ascending
                           </button>
-                        )}
-                      </div>
+                          <button type="button" onClick={() => setSortOrder('desc')} className={`w-full px-3 py-2 text-left text-sm flex items-center gap-2 hover:bg-gray-50 ${sortOrder === 'desc' ? 'bg-gray-50' : ''}`}>
+                            <Icon name="arrow-down" className="w-4 h-4 text-gray-600" />
+                            Descending
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <button type="button" onClick={clearFilters} className="p-1.5 text-gray-600 hover:text-gray-900 hover:bg-gray-200/80 rounded flex-shrink-0" title="Clear filters" aria-label="Clear">
+                      <Icon name="close" className="w-5 h-5" />
+                    </button>
+
+                    <div className="w-20">
+                      <select value={pageSize} onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }} className="input-field py-1.5 px-2 text-xs">
+                        {ROWS_OPTIONS.map((n) => <option key={n} value={n}>{n}</option>)}
+                      </select>
                     </div>
                   </div>
-                ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Materials Table */}
+            {materials.length > 0 ? (
+              <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full">
+                    <thead>
+                      <tr className="border-b border-gray-200 bg-gray-50/80">
+                        <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Title</th>
+                        <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Subject</th>
+                        <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Type</th>
+                        <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Date</th>
+                        <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Due Date</th>
+                        <th className="py-2.5 px-4 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Status</th>
+                        <th className="py-2.5 px-4 text-right text-xs font-semibold text-gray-600 uppercase tracking-wider">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {paginatedMaterials.length > 0 ? (
+                        paginatedMaterials.map((material) => {
+                          const submission = submissions[material._id];
+                          const isGraded = submission && (submission.status === 'graded' || (typeof submission.score === 'number' && submission.score >= 0));
+                          const isSubmitted = submission && (submission.status === 'submitted' || submission.status === 'late');
+                          
+                          return (
+                            <tr key={material._id} className="hover:bg-gray-50 transition-colors">
+                              <td className="py-3 px-4">
+                                <div>
+                                  <p className="font-medium text-gray-900">{material.title}</p>
+                                  {material.description && <p className="text-xs text-gray-500 truncate max-w-xs mt-0.5">{material.description}</p>}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4">
+                                <span className="badge-info">{material.subject}</span>
+                              </td>
+                              <td className="py-3 px-4 text-sm text-gray-700">
+                                {material.type === 'assignment' ? (
+                                  <span className="badge-warning">Assignment</span>
+                                ) : (
+                                  <span className="text-gray-600">Document</span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-sm text-gray-700">
+                                {material.createdAt ? new Date(material.createdAt).toLocaleDateString() : '—'}
+                              </td>
+                              <td className="py-3 px-4 text-sm text-gray-700">
+                                {material.dueDate ? (
+                                  <span className="text-red-600 font-medium">{new Date(material.dueDate).toLocaleDateString()}</span>
+                                ) : (
+                                  <span className="text-gray-400">—</span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4">
+                                {material.type === 'assignment' && submission ? (
+                                  isGraded ? (
+                                    <div>
+                                      <span className="badge-success">Graded</span>
+                                      {typeof submission.score === 'number' && submission.score >= 0 && (
+                                        <p className="text-xs text-green-700 font-semibold mt-1">{submission.score}/100</p>
+                                      )}
+                                    </div>
+                                  ) : isSubmitted ? (
+                                    <span className="badge-info">Submitted</span>
+                                  ) : null
+                                ) : material.type === 'assignment' ? (
+                                  <span className="text-gray-400 text-sm">Not submitted</span>
+                                ) : (
+                                  <span className="text-gray-400 text-sm">—</span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                <div className="flex gap-1 justify-end">
+                                  <button
+                                    onClick={() => openViewModal(material)}
+                                    className="btn-secondary p-2 rounded-lg text-xs"
+                                    title="View"
+                                  >
+                                    <Icon name="view" className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    onClick={() => handleDownload(material)}
+                                    className="btn-secondary p-2 rounded-lg text-xs"
+                                    title="Download"
+                                  >
+                                    <Icon name="download" className="w-4 h-4" />
+                                  </button>
+                                  {material.type === 'assignment' && !isGraded && (
+                                    <button
+                                      onClick={() => openSubmitModal(material)}
+                                      className="btn-primary p-2 rounded-lg text-xs"
+                                      title={submission ? 'Resubmit' : 'Submit'}
+                                      disabled={isSubmitted && !isGraded}
+                                    >
+                                      <Icon name="upload" className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      ) : (
+                        <tr>
+                          <td colSpan="7" className="text-center py-12 text-gray-500">
+                            {materials.length === 0 ? 'No learning materials available yet.' : 'No materials match your filters.'}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                <Pagination totalItems={filteredMaterials.length} pageSize={pageSize} currentPage={page} onPageChange={setPage} onPageSizeChange={setPageSize} showRowsPerPage={false} />
               </div>
             ) : (
               <div className="card text-center py-12">
@@ -527,7 +754,7 @@ export default function StudentSubjects() {
                       }
                       
                       // Use base URL without /api since uploads are served directly at /uploads
-                      const baseUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000').replace('/api', '');
+                      const baseUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001/api').replace('/api', '');
                       const fileUrl = `${baseUrl}${cleanUrl}`;
                       
                       if (selectedMaterial.fileUrl.endsWith('.mp4')) {

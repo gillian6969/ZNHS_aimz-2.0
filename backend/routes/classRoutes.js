@@ -1,6 +1,7 @@
 import express from 'express';
 import {
   getAllClasses,
+  getClassesList,
   getClassById,
   createClass,
   updateClass,
@@ -8,10 +9,16 @@ import {
   addStudentToClass,
   removeStudentFromClass,
   getTeacherClasses,
+  getAdvisoryTaken,
+  getSubjectAssignmentsTaken,
 } from '../controllers/classController.js';
 import { protect, authorize } from '../middleware/auth.js';
 
 const router = express.Router();
+
+router.get('/list', getClassesList);
+router.get('/advisory-taken', getAdvisoryTaken);
+router.get('/subject-assignments-taken', getSubjectAssignmentsTaken);
 
 router.route('/')
   .get(protect, getAllClasses)

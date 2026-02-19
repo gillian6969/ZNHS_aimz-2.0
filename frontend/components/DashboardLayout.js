@@ -2,6 +2,7 @@
 
 import CollapsibleSidebar from './CollapsibleSidebar';
 import { useAuth } from '@/context/AuthContext';
+import { normalizeSubjects } from '@/utils/normalize';
 import { useState } from 'react';
 
 export default function DashboardLayout({ children, menuItems }) {
@@ -10,7 +11,7 @@ export default function DashboardLayout({ children, menuItems }) {
 
   const getRoleDisplay = () => {
     if (user?.role === 'student') return `${user?.gradeLevel} - ${user?.section}`;
-    if (user?.role === 'teacher') return user?.subjects?.join(', ') || 'Teacher';
+    if (user?.role === 'teacher') return normalizeSubjects(user?.subjects).join(', ') || 'Teacher';
     if (user?.role === 'admin') return 'Administrator';
     return '';
   };

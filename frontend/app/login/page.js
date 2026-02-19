@@ -5,12 +5,14 @@ import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useAuth } from '@/context/AuthContext';
+import Icon from '@/components/Icon';
 
 function LoginForm() {
   const searchParams = useSearchParams();
   const [activeTab, setActiveTab] = useState('student');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const { login } = useAuth();
@@ -121,14 +123,24 @@ function LoginForm() {
             <label className="block text-white mb-2 font-medium drop-shadow-sm">
               Password
             </label>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-4 py-3 rounded-xl border-2 border-white/30 bg-white/10 backdrop-blur-sm text-white placeholder-white/60 focus:outline-none focus:ring-2 focus:ring-white/50 focus:border-white/50 transition-all shadow-lg"
-              placeholder="Enter your password"
-              required
-            />
+            <div className="relative">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full px-4 py-3 pr-12 rounded-xl border-2 border-white/30 bg-white/10 backdrop-blur-sm text-white placeholder-white/60 focus:outline-none focus:ring-2 focus:ring-white/50 focus:border-white/50 transition-all shadow-lg"
+                placeholder="Enter your password"
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((s) => !s)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-white/80 hover:text-white transition-colors"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+              >
+                <Icon name={showPassword ? 'close' : 'view'} className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center justify-between text-sm">
@@ -166,17 +178,17 @@ function LoginForm() {
           </button>
         </form>
 
-        {/* Register Link */}
-        {activeTab === 'student' && (
-          <div className="mt-6 text-center">
-            <p className="text-white">
-              Don't have an account?{' '}
-              <Link href="/register" className="font-bold hover:underline">
-                Register here
-              </Link>
-            </p>
-          </div>
-        )}
+        {/* Register Link - one per tab */}
+        <div className="mt-6 text-center">
+          <p className="text-white text-sm">
+            Don't have an account?{' '}
+            {activeTab === 'student' ? (
+              <Link href="/register" className="font-bold hover:underline">Register here</Link>
+            ) : (
+              <Link href="/register/faculty" className="font-bold hover:underline">Register here</Link>
+            )}
+          </p>
+        </div>
 
         {/* Back to Home */}
         <div className="mt-6 text-center">

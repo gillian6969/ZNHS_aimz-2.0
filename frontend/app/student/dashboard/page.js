@@ -7,6 +7,7 @@ import Icon from '@/components/Icon';
 import { useAuth } from '@/context/AuthContext';
 import { gradeAPI, attendanceAPI, eventAPI, announcementAPI } from '@/utils/api';
 import Loading from '@/components/Loading';
+import Toast from '@/components/Toast';
 import { QuarterGradesChart, AttendanceChart, AttendancePieChart } from '@/components/Charts';
 
 const studentMenu = [
@@ -28,6 +29,7 @@ export default function StudentDashboard() {
   const [attendanceStats, setAttendanceStats] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selectedSubjects, setSelectedSubjects] = useState([]);
+  const [toast, setToast] = useState({ isOpen: false, message: '', type: 'success' });
 
   useEffect(() => {
     if (user) {
@@ -37,37 +39,92 @@ export default function StudentDashboard() {
 
   const fetchDashboardData = async () => {
     try {
+      const studentId = user?._id || user?.id;
+      if (!studentId) {
+        setLoading(false);
+        return;
+      }
+
       const [gradesRes, attendanceRes, eventsRes, announcementsRes] = await Promise.all([
-        gradeAPI.getAll({ studentId: user._id }),
-        attendanceAPI.getAll({ studentId: user._id }),
+        gradeAPI.getAll({ studentId }),
+        attendanceAPI.getAll({ studentId }),
         eventAPI.getAll({ upcoming: 'true' }),
-        user?.classId ? announcementAPI.getAll({ classId: user.classId }) : Promise.resolve({ data: [] }),
+        // Fetch announcements - backend handles classId filtering automatically for students
+        announcementAPI.getAll().catch(() => ({ data: [] })),
       ]);
 
-      setGrades(gradesRes.data);
-      setAttendance(attendanceRes.data.slice(0, 7));
-      setEvents(eventsRes.data.slice(0, 5));
-      setAnnouncements(announcementsRes.data.slice(0, 3)); // Show latest 3 announcements
+      // Normalize grades data
+      const gradesList = (gradesRes.data || []).map(g => ({
+        ...g,
+        _id: g._id || g.id,
+        q1: Number(g.q1) || 0,
+        q2: Number(g.q2) || 0,
+        q3: Number(g.q3) || 0,
+        q4: Number(g.q4) || 0,
+        final: Number(g.final) || 0,
+      }));
+      setGrades(gradesList);
+
+      // Normalize attendance data
+      const attendanceList = (attendanceRes.data || []).map(a => ({
+        ...a,
+        _id: a._id || a.id,
+        status: a.status?.toLowerCase() || '',
+      }));
+      setAttendance(attendanceList.slice(0, 7));
       
-      // Calculate stats
-      const present = attendanceRes.data.filter(a => a.status === 'present').length;
-      const total = attendanceRes.data.length;
+      const eventsList = Array.isArray(eventsRes.data) ? eventsRes.data : (eventsRes.data?.data ?? []);
+      setEvents((eventsList || []).slice(0, 5).map(e => ({ ...e, _id: e._id || e.id })));
+      
+      // Normalize announcements data
+      const announcementsList = Array.isArray(announcementsRes.data) 
+        ? announcementsRes.data 
+        : (announcementsRes.data?.data ?? []);
+      setAnnouncements(announcementsList.slice(0, 3).map(a => ({ 
+        ...a, 
+        _id: a._id || a.id,
+        createdBy: a.createdBy || a.creator || null,
+      })));
+      
+      // Calculate attendance stats - improved calculation
+      const allAttendance = attendanceList;
+      const present = allAttendance.filter(a => a.status === 'present').length;
+      const absent = allAttendance.filter(a => a.status === 'absent').length;
+      const late = allAttendance.filter(a => a.status === 'late').length;
+      const excused = allAttendance.filter(a => a.status === 'excused').length;
+      const total = allAttendance.length;
+      
+      // Calculate attendance rate: (present + excused) / total * 100
+      // This gives a better representation as excused absences shouldn't count against attendance
+      const attendanceRate = total > 0 
+        ? Math.round(((present + excused) / total) * 100) 
+        : 0;
+      
       setAttendanceStats({
-        attendanceRate: total > 0 ? Math.round((present / total) * 100) : 0,
+        attendanceRate,
         present,
+        absent,
+        late,
+        excused,
         total,
       });
     } catch (error) {
       console.error('Error fetching dashboard data:', error);
+      setToast({ isOpen: true, message: 'Failed to load dashboard data', type: 'error' });
     } finally {
       setLoading(false);
     }
   };
 
   const calculateAverage = () => {
-    if (grades.length === 0) return 0;
-    const total = grades.reduce((sum, grade) => sum + (grade.final || 0), 0);
-    return (total / grades.length).toFixed(1);
+    if (grades.length === 0) return '0.0';
+    const validGrades = grades.filter(g => {
+      const final = Number(g.final);
+      return !isNaN(final) && final > 0;
+    });
+    if (validGrades.length === 0) return '0.0';
+    const total = validGrades.reduce((sum, grade) => sum + Number(grade.final), 0);
+    return (total / validGrades.length).toFixed(1);
   };
 
   const getGreeting = () => {
@@ -178,23 +235,23 @@ export default function StudentDashboard() {
                     <div className="mb-3">
                       <p className="text-xs text-gray-600 mb-2">Filter by subject (optional):</p>
                       <div className="flex flex-wrap gap-2">
-                        {grades.map((grade) => (
+                        {[...new Set(grades.map(g => g.subject).filter(Boolean))].map((subject) => (
                           <button
-                            key={grade._id}
+                            key={subject}
                             onClick={() => {
-                              if (selectedSubjects.includes(grade.subject)) {
-                                setSelectedSubjects(selectedSubjects.filter(s => s !== grade.subject));
+                              if (selectedSubjects.includes(subject)) {
+                                setSelectedSubjects(selectedSubjects.filter(s => s !== subject));
                               } else {
-                                setSelectedSubjects([...selectedSubjects, grade.subject]);
+                                setSelectedSubjects([...selectedSubjects, subject]);
                               }
                             }}
                             className={`text-xs px-3 py-1.5 rounded-lg transition-colors font-medium ${
-                              selectedSubjects.includes(grade.subject)
+                              selectedSubjects.includes(subject)
                                 ? 'bg-blue-600 text-white shadow-md'
                                 : 'bg-gray-100 text-gray-700 hover:bg-gray-200 border border-gray-300'
                             }`}
                           >
-                            {grade.subject}
+                            {subject}
                           </button>
                         ))}
                       </div>
@@ -210,13 +267,13 @@ export default function StudentDashboard() {
 
               <div className="card">
                 <h3 className="mb-3">Attendance Overview</h3>
-                {attendance.length > 0 ? (
+                {attendanceStats && attendanceStats.total > 0 ? (
                   <AttendancePieChart
                     data={{
-                      present: attendance.filter(a => a.status === 'present').length,
-                      absent: attendance.filter(a => a.status === 'absent').length,
-                      late: attendance.filter(a => a.status === 'late').length,
-                      excused: attendance.filter(a => a.status === 'excused').length,
+                      present: attendanceStats.present || 0,
+                      absent: attendanceStats.absent || 0,
+                      late: attendanceStats.late || 0,
+                      excused: attendanceStats.excused || 0,
                     }}
                   />
                 ) : (
@@ -236,18 +293,22 @@ export default function StudentDashboard() {
                 </div>
                 {grades.length > 0 ? (
                   <div className="space-y-2">
-                    {grades.slice(0, 5).map((grade) => (
-                      <div key={grade._id} className="flex justify-between items-center py-2 border-b border-gray-100 last:border-0">
-                        <span className="text-sm font-medium">{grade.subject}</span>
-                        <span className={`text-sm font-bold ${
-                          grade.final >= 90 ? 'text-green-600' :
-                          grade.final >= 75 ? 'text-blue-600' :
-                          'text-red-600'
-                        }`}>
-                          {grade.final || 'N/A'}
-                        </span>
-                      </div>
-                    ))}
+                    {grades.slice(0, 5).map((grade) => {
+                      const final = Number(grade.final);
+                      const isValid = !isNaN(final) && final > 0;
+                      return (
+                        <div key={grade._id} className="flex justify-between items-center py-2 border-b border-gray-100 last:border-0">
+                          <span className="text-sm font-medium">{grade.subject || 'N/A'}</span>
+                          <span className={`text-sm font-bold ${
+                            isValid && final >= 90 ? 'text-green-600' :
+                            isValid && final >= 75 ? 'text-blue-600' :
+                            isValid ? 'text-red-600' : 'text-gray-400'
+                          }`}>
+                            {isValid ? final.toFixed(1) : 'N/A'}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : (
                   <p className="text-sm text-gray-500 text-center py-4">No grades available yet</p>
@@ -338,6 +399,14 @@ export default function StudentDashboard() {
             </div>
           </>
         )}
+
+        {/* Toast Notification */}
+        <Toast
+          isOpen={toast.isOpen}
+          message={toast.message}
+          type={toast.type}
+          onClose={() => setToast({ ...toast, isOpen: false })}
+        />
       </ModernSidebar>
     </ProtectedRoute>
   );

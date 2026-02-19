@@ -1,43 +1,39 @@
 'use client';
 
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import Icon from '@/components/Icon';
 import ModernSidebar from '@/components/ModernSidebar';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import Toast from '@/components/Toast';
 import { useAuth } from '@/context/AuthContext';
-import { staffAPI } from '@/utils/api';
+import { staffAPI, getAvatarUrl } from '@/utils/api';
+import { normalizeSubjects } from '@/utils/normalize';
 import { useState } from 'react';
+import Loading from '@/components/Loading';
 
-const getStaffMenu = (userRole) => {
-  const baseMenu = [
-    { label: 'Profile', href: '/staff/profile', iconName: 'user' },
-    { label: 'Log Out', action: 'logout', iconName: 'logout' },
-  ];
-
-  if (userRole === 'admin') {
-    return [
-      { label: 'Dashboard', href: '/admin/dashboard', iconName: 'dashboard' },
-      { label: 'Students', href: '/admin/students', iconName: 'users' },
-      { label: 'Faculty', href: '/admin/staff', iconName: 'teacher' },
-      { label: 'Classes', href: '/admin/classes', iconName: 'class' },
-      { label: 'Events', href: '/admin/events', iconName: 'event' },
-      ...baseMenu,
-    ];
-  } else {
-    return [
-      { label: 'Dashboard', href: '/staff/dashboard', iconName: 'dashboard' },
-      { label: 'Gradebook', href: '/staff/gradebook', iconName: 'grades' },
-      { label: 'Materials', href: '/staff/materials', iconName: 'book' },
-      { label: 'Attendance', href: '/staff/attendance', iconName: 'calendar' },
-      { label: 'Announcements', href: '/staff/announcements', iconName: 'announcement' },
-      ...baseMenu,
-    ];
-  }
-};
+// Fixed staff/teacher menu — admin uses /admin/profile with admin menu
+const staffMenu = [
+  { label: 'Dashboard', href: '/staff/dashboard', iconName: 'dashboard' },
+  { label: 'Gradebook', href: '/staff/gradebook', iconName: 'grades' },
+  { label: 'Materials', href: '/staff/materials', iconName: 'book' },
+  { label: 'Attendance', href: '/staff/attendance', iconName: 'calendar' },
+  { label: 'Announcements', href: '/staff/announcements', iconName: 'announcement' },
+  { label: 'Profile', href: '/staff/profile', iconName: 'user' },
+  { label: 'Log Out', action: 'logout', iconName: 'logout' },
+];
 
 export default function StaffProfile() {
-  const { user, setUser } = useAuth();
+  const router = useRouter();
+  const { user, setUser, loading: authLoading } = useAuth();
   const [isEditing, setIsEditing] = useState(false);
+
+  // Admin should use /admin/profile so navbar stays consistent
+  useEffect(() => {
+    if (!authLoading && user?.role === 'admin') {
+      router.replace('/admin/profile');
+    }
+  }, [authLoading, user?.role, router]);
   const [formData, setFormData] = useState({
     name: '',
     email: '',
@@ -95,19 +91,11 @@ export default function StaffProfile() {
       if (data.success === false) {
         throw new Error(data.message || 'Upload failed');
       }
-      
-      console.log('Avatar uploaded successfully:', data.avatar);
-      
-      // Update user with new avatar
-      const updatedUser = { ...user, avatar: data.avatar };
+      const updatedUser = data.user ? { ...user, ...data.user, _id: data.user._id ?? data.user.id } : { ...user, avatar: data.avatar };
       setUser(updatedUser);
-      
-      // Save to localStorage
-      try { 
-        localStorage.setItem('user', JSON.stringify(updatedUser)); 
+      try {
+        localStorage.setItem('user', JSON.stringify(updatedUser));
       } catch (_) {}
-      
-      // Update cache buster to force image refresh
       setAvatarCacheBuster(Date.now());
       
       setToast({ isOpen: true, message: 'Avatar uploaded successfully! ✓', type: 'success' });
@@ -172,9 +160,21 @@ export default function StaffProfile() {
     }
   };
   
+  if (authLoading || !user) {
+    return (
+      <ProtectedRoute allowedRoles={['teacher', 'admin']}>
+        <Loading />
+      </ProtectedRoute>
+    );
+  }
+
+  if (user.role === 'admin') {
+    return <Loading />;
+  }
+
   return (
     <ProtectedRoute allowedRoles={['teacher', 'admin']}>
-      <ModernSidebar menuItems={getStaffMenu(user?.role)} pageTitle="My Profile">
+      <ModernSidebar menuItems={staffMenu} pageTitle="My Profile">
 
         <div className="max-w-2xl mx-auto">
           {/* Profile Header */}
@@ -183,8 +183,8 @@ export default function StaffProfile() {
               <div className="flex items-center gap-4">
                 <div className="relative">
                   {user?.avatar ? (
-                    <img 
-                      src={`http://localhost:5000${user.avatar}?t=${avatarCacheBuster}`} 
+                    <img
+                      src={getAvatarUrl(user.avatar, avatarCacheBuster)}
                       alt={user?.name}
                       className="w-20 h-20 rounded-full object-cover border-4 border-green-500"
                     />
@@ -258,7 +258,7 @@ export default function StaffProfile() {
               <div>
                 <label className="input-label">Subject(s)</label>
                 <p className="text-base font-medium text-gray-500">
-                  {user?.subjects?.join(', ') || user?.subject || 'Not assigned'} (Cannot be changed)
+                  {normalizeSubjects(user?.subjects).join(', ') || user?.subject || 'Not assigned'} (Cannot be changed)
                 </p>
               </div>
               <div>

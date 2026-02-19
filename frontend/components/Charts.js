@@ -308,14 +308,33 @@ export function QuarterGradesChart({ data, selectedSubjects }) {
   const chartData = {
     labels: ['Q1', 'Q2', 'Q3', 'Q4'],
     datasets: subjects.map((subject, index) => {
-      // Find all records for this subject and aggregate if needed
-      const subjectRecords = filteredData.filter(d => d.subject === subject);
+      // Find all records for this subject
+      const subjectRecords = filteredData.filter(d => 
+        d.subject && d.subject.trim() === subject.trim()
+      );
       
-      // If multiple records exist, calculate average (already aggregated in admin/teacher dashboards)
-      // If single record, use its values directly
-      const subjectData = subjectRecords.length === 1 
-        ? subjectRecords[0]
-        : subjectRecords[0]; // Admin/teacher already provides aggregated data
+      // Calculate quarter values - handle both aggregated (admin/teacher) and raw (student) data
+      let q1 = 0, q2 = 0, q3 = 0, q4 = 0;
+      
+      if (subjectRecords.length === 1) {
+        // Single record - use directly (student dashboard or already aggregated)
+        const record = subjectRecords[0];
+        q1 = Number(record.q1) || 0;
+        q2 = Number(record.q2) || 0;
+        q3 = Number(record.q3) || 0;
+        q4 = Number(record.q4) || 0;
+      } else if (subjectRecords.length > 1) {
+        // Multiple records - calculate average (shouldn't happen for student, but handle it)
+        const q1Values = subjectRecords.map(r => Number(r.q1)).filter(v => !isNaN(v) && v > 0);
+        const q2Values = subjectRecords.map(r => Number(r.q2)).filter(v => !isNaN(v) && v > 0);
+        const q3Values = subjectRecords.map(r => Number(r.q3)).filter(v => !isNaN(v) && v > 0);
+        const q4Values = subjectRecords.map(r => Number(r.q4)).filter(v => !isNaN(v) && v > 0);
+        
+        q1 = q1Values.length > 0 ? q1Values.reduce((a, b) => a + b, 0) / q1Values.length : 0;
+        q2 = q2Values.length > 0 ? q2Values.reduce((a, b) => a + b, 0) / q2Values.length : 0;
+        q3 = q3Values.length > 0 ? q3Values.reduce((a, b) => a + b, 0) / q3Values.length : 0;
+        q4 = q4Values.length > 0 ? q4Values.reduce((a, b) => a + b, 0) / q4Values.length : 0;
+      }
       
       const colors = [
         'rgba(59, 130, 246, 1)',   // Blue
@@ -330,12 +349,7 @@ export function QuarterGradesChart({ data, selectedSubjects }) {
       
       return {
         label: subject,
-        data: [
-          subjectData?.q1 || 0,
-          subjectData?.q2 || 0,
-          subjectData?.q3 || 0,
-          subjectData?.q4 || 0,
-        ],
+        data: [q1, q2, q3, q4],
         borderColor: colors[index % colors.length],
         backgroundColor: colors[index % colors.length].replace('1)', '0.1)'),
         fill: false,

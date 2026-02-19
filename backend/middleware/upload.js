@@ -114,3 +114,11 @@ export const uploadAvatar = multer({
   fileFilter: avatarFileFilter
 }).single('avatar');
 
+const memoryStorage = multer.memoryStorage();
+const csvFilter = (req, file, cb) => {
+  const ok = /\.(csv|txt)$/i.test(file.originalname) || file.mimetype === 'text/csv' || file.mimetype === 'application/vnd.ms-excel' || file.mimetype === 'text/plain';
+  if (ok) cb(null, true);
+  else cb(new Error('Only CSV or text files allowed'), false);
+};
+export const uploadCsv = multer({ storage: memoryStorage, limits: { fileSize: 2 * 1024 * 1024 }, fileFilter: csvFilter }).single('file');
+

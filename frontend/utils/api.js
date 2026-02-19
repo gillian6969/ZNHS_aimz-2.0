@@ -1,6 +1,16 @@
 import axios from 'axios';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001/api';
+const API_BASE = API_URL.replace(/\/api\/?$/, '');
+
+/** Build full URL for avatar path (e.g. /uploads/avatars/xxx). Returns null if no avatar. */
+export function getAvatarUrl(avatar, cacheBuster = '') {
+  if (!avatar || typeof avatar !== 'string') return null;
+  const base = API_BASE || 'http://localhost:5001';
+  const path = avatar.startsWith('/') ? avatar : `/${avatar}`;
+  const url = `${base}${path}`;
+  return cacheBuster ? `${url}?t=${cacheBuster}` : url;
+}
 
 // Create axios instance
 const api = axios.create({
@@ -48,6 +58,7 @@ api.interceptors.response.use(
 export const authAPI = {
   login: (data) => api.post('/auth/login', data),
   register: (data) => api.post('/auth/register', data),
+  registerStaff: (data) => api.post('/auth/register-staff', data),
   getMe: () => api.get('/auth/me'),
   requestReset: (data) => api.post('/auth/request-reset', data),
   resetPassword: (data) => api.post('/auth/reset-password', data),
@@ -121,8 +132,29 @@ export const announcementAPI = {
   delete: (id) => api.delete(`/announcements/${id}`),
 };
 
+// Student registry (allowed IDs for registration)
+export const studentRegistryAPI = {
+  getNotRegistered: (params) => api.get('/student-registry/not-registered', { params }),
+  getRegistered: (params) => api.get('/student-registry/registered', { params }),
+  lookup: (idNumber) => api.get(`/student-registry/lookup/${encodeURIComponent(idNumber)}`),
+  addOne: (data) => api.post('/student-registry', data),
+  removeOne: (id) => api.delete(`/student-registry/${id}`),
+  importCsv: (formData) => api.post('/student-registry/import', formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
+};
+
+// Staff registry (allowed IDs for registration)
+export const staffRegistryAPI = {
+  getNotRegistered: (params) => api.get('/staff-registry/not-registered', { params }),
+  getRegistered: (params) => api.get('/staff-registry/registered', { params }),
+  lookup: (idNumber) => api.get(`/staff-registry/lookup/${encodeURIComponent(idNumber)}`),
+  addOne: (data) => api.post('/staff-registry', data),
+  removeOne: (id) => api.delete(`/staff-registry/${id}`),
+  importCsv: (formData) => api.post('/staff-registry/import', formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
+};
+
 // Class endpoints
 export const classAPI = {
+  getList: () => api.get('/classes/list'),
   getAll: (params) => api.get('/classes', { params }),
   getById: (id) => api.get(`/classes/${id}`),
   create: (data) => api.post('/classes', data),
@@ -131,6 +163,8 @@ export const classAPI = {
   getTeacherClasses: (teacherId) => api.get(`/classes/teacher/${teacherId}`),
   addStudent: (classId, studentId) => api.post(`/classes/${classId}/students`, { studentId }),
   removeStudent: (classId, studentId) => api.delete(`/classes/${classId}/students/${studentId}`),
+  getAdvisoryTaken: () => api.get('/classes/advisory-taken'),
+  getSubjectAssignmentsTaken: () => api.get('/classes/subject-assignments-taken'),
 };
 
 // Material endpoints

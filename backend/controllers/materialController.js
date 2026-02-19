@@ -1,62 +1,57 @@
-import Material from '../models/Material.js';
-import Submission from '../models/Submission.js';
+import { Class, Material, Staff, Student, Submission } from '../models/index.js';
 
-// @desc    Get all materials
-// @route   GET /api/materials
-// @access  Private
 export const getAllMaterials = async (req, res) => {
   try {
     const { classId, subject, type } = req.query;
-    
-    let query = {};
-    if (classId) query.classId = classId;
-    if (subject) query.subject = subject;
-    if (type) query.type = type;
-
-    const materials = await Material.find(query)
-      .populate('uploadedBy', 'name email')
-      .populate('classId', 'className gradeLevel section')
-      .sort({ createdAt: -1 });
-
-    res.json(materials);
+    const where = {};
+    if (classId) where.classId = classId;
+    if (subject) where.subject = subject;
+    if (type) where.type = type;
+    const materials = await Material.findAll({
+      where,
+      include: [
+        { model: Staff, as: 'uploader', attributes: ['id', 'name', 'email'] },
+        { model: Class, attributes: ['id', 'gradeLevel', 'section'] },
+      ],
+      order: [['createdAt', 'DESC']],
+    });
+    const list = materials.map((m) => {
+      const j = m.toJSON ? m.toJSON() : m.get();
+      if (j.Class) j.classId = j.Class;
+      if (j.uploader) j.uploadedBy = j.uploader;
+      delete j.uploader;
+      return j;
+    });
+    res.json(list);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
 
-// @desc    Get material by ID
-// @route   GET /api/materials/:id
-// @access  Private
 export const getMaterialById = async (req, res) => {
   try {
-    const material = await Material.findById(req.params.id)
-      .populate('uploadedBy', 'name email')
-      .populate('classId', 'className gradeLevel section');
-    
-    if (!material) {
-      return res.status(404).json({ message: 'Material not found' });
-    }
-
-    res.json(material);
+    const material = await Material.findByPk(req.params.id, {
+      include: [
+        { model: Staff, as: 'uploader', attributes: ['id', 'name', 'email'] },
+        { model: Class, attributes: ['id', 'gradeLevel', 'section'] },
+      ],
+    });
+    if (!material) return res.status(404).json({ message: 'Material not found' });
+    const j = material.toJSON ? material.toJSON() : material.get();
+    if (j.Class) j.classId = j.Class;
+    if (j.uploader) j.uploadedBy = j.uploader;
+    delete j.uploader;
+    res.json(j);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
 
-// @desc    Create new material
-// @route   POST /api/materials
-// @access  Private (Teacher/Admin)
 export const createMaterial = async (req, res) => {
   try {
-    if (!req.file) {
-      return res.status(400).json({ message: 'Please upload a file' });
-    }
-
+    if (!req.file) return res.status(400).json({ message: 'Please upload a file' });
     const { title, description, materialType, subject, classId, dueDate } = req.body;
-
-    // Generate file URL
     const fileUrl = `/uploads/materials/${req.file.filename}`;
-
     const material = await Material.create({
       title,
       description,
@@ -66,86 +61,68 @@ export const createMaterial = async (req, res) => {
       fileSize: req.file.size,
       subject,
       classId,
-      uploadedBy: req.user._id,
+      uploadedBy: req.user.id,
       dueDate: dueDate || null,
     });
-
-    res.status(201).json(material);
+    res.status(201).json(material.toJSON ? material.toJSON() : material);
   } catch (error) {
     console.error('Material creation error:', error);
     res.status(500).json({ message: error.message });
   }
 };
 
-// @desc    Update material
-// @route   PUT /api/materials/:id
-// @access  Private (Teacher/Admin)
 export const updateMaterial = async (req, res) => {
   try {
-    const material = await Material.findById(req.params.id);
-
-    if (!material) {
-      return res.status(404).json({ message: 'Material not found' });
-    }
-
-    // Check if user is the uploader or admin
-    if (material.uploadedBy.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
+    const material = await Material.findByPk(req.params.id);
+    if (!material) return res.status(404).json({ message: 'Material not found' });
+    if (String(material.uploadedBy) !== String(req.user.id) && req.user.role !== 'admin') {
       return res.status(403).json({ message: 'Not authorized to update this material' });
     }
-
     const { title, description, type, fileUrl, fileName, fileSize, dueDate } = req.body;
-
-    if (title) material.title = title;
-    if (description !== undefined) material.description = description;
-    if (type) material.type = type;
-    if (fileUrl) material.fileUrl = fileUrl;
-    if (fileName) material.fileName = fileName;
-    if (fileSize) material.fileSize = fileSize;
-    if (dueDate) material.dueDate = dueDate;
-
-    const updatedMaterial = await material.save();
-
-    res.json(updatedMaterial);
+    await material.update({
+      title: title ?? material.title,
+      description: description !== undefined ? description : material.description,
+      type: type ?? material.type,
+      fileUrl: fileUrl ?? material.fileUrl,
+      fileName: fileName ?? material.fileName,
+      fileSize: fileSize !== undefined ? fileSize : material.fileSize,
+      dueDate: dueDate !== undefined ? dueDate : material.dueDate,
+    });
+    const updated = await material.reload();
+    res.json(updated.toJSON ? updated.toJSON() : updated);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
 
-// @desc    Delete material
-// @route   DELETE /api/materials/:id
-// @access  Private (Teacher/Admin)
 export const deleteMaterial = async (req, res) => {
   try {
-    const material = await Material.findById(req.params.id);
-
-    if (!material) {
-      return res.status(404).json({ message: 'Material not found' });
-    }
-
-    // Check if user is the uploader or admin
-    if (material.uploadedBy.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
+    const material = await Material.findByPk(req.params.id);
+    if (!material) return res.status(404).json({ message: 'Material not found' });
+    if (String(material.uploadedBy) !== String(req.user.id) && req.user.role !== 'admin') {
       return res.status(403).json({ message: 'Not authorized to delete this material' });
     }
-
-    await material.deleteOne();
+    await material.destroy();
     res.json({ message: 'Material removed' });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
 
-// @desc    Get submissions for a material
-// @route   GET /api/materials/:id/submissions
-// @access  Private (Teacher/Admin)
 export const getMaterialSubmissions = async (req, res) => {
   try {
-    const submissions = await Submission.find({ materialId: req.params.id })
-      .populate('studentId', 'name idNumber email')
-      .sort({ submittedAt: -1 });
-
-    res.json(submissions);
+    const submissions = await Submission.findAll({
+      where: { materialId: req.params.id },
+      include: [{ model: Student, attributes: ['id', 'name', 'idNumber', 'email'] }],
+      order: [['submittedAt', 'DESC']],
+    });
+    const list = submissions.map((s) => {
+      const j = s.toJSON ? s.toJSON() : s.get();
+      if (j.Student) j.studentId = j.Student;
+      return j;
+    });
+    res.json(list);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
-

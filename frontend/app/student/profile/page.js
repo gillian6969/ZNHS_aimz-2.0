@@ -5,7 +5,7 @@ import ModernSidebar from '@/components/ModernSidebar';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import Toast from '@/components/Toast';
 import { useAuth } from '@/context/AuthContext';
-import { studentAPI } from '@/utils/api';
+import { studentAPI, getAvatarUrl } from '@/utils/api';
 import { useState } from 'react';
 
 const studentMenu = [
@@ -80,19 +80,11 @@ export default function StudentProfile() {
       if (data.success === false) {
         throw new Error(data.message || 'Upload failed');
       }
-      
-      console.log('Avatar uploaded successfully:', data.avatar);
-      
-      // Update user with new avatar
-      const updatedUser = { ...user, avatar: data.avatar };
+      const updatedUser = data.user ? { ...user, ...data.user, _id: data.user._id ?? data.user.id } : { ...user, avatar: data.avatar };
       setUser(updatedUser);
-      
-      // Save to localStorage
-      try { 
-        localStorage.setItem('user', JSON.stringify(updatedUser)); 
+      try {
+        localStorage.setItem('user', JSON.stringify(updatedUser));
       } catch (_) {}
-      
-      // Update cache buster to force image refresh
       setAvatarCacheBuster(Date.now());
       
       setToast({ isOpen: true, message: 'Avatar uploaded successfully! ✓', type: 'success' });
@@ -169,7 +161,7 @@ export default function StudentProfile() {
                 <div className="relative">
                   {user?.avatar ? (
                     <img 
-                      src={`http://localhost:5000${user.avatar}?t=${avatarCacheBuster}`} 
+                      src={getAvatarUrl(user.avatar, avatarCacheBuster)}
                       alt={user?.name}
                       className="w-20 h-20 rounded-full object-cover border-4 border-blue-500"
                     />

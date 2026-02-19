@@ -1,157 +1,188 @@
 import bcrypt from 'bcryptjs';
-import PasswordReset from '../models/PasswordReset.js';
-import Staff from '../models/Staff.js';
-import Student from '../models/Student.js';
+import { Op } from 'sequelize';
+import { PasswordReset, Staff, Student, Class, ClassTeacher, StaffAssignedClass, StudentRegistry, StaffRegistry } from '../models/index.js';
 import generateToken from '../utils/generateToken.js';
 
-// @desc    Register a new student
-// @route   POST /api/auth/register
-// @access  Public
 export const registerStudent = async (req, res) => {
   try {
     const { name, email, idNumber, password, gradeLevel, section, contact } = req.body;
-
-    // Validation
-    if (!name || !email || !idNumber || !password || !gradeLevel || !section) {
-      return res.status(400).json({ message: 'Please provide all required fields' });
-    }
-
-    // Check if student already exists
-    const studentExists = await Student.findOne({ $or: [{ email }, { idNumber }] });
-    if (studentExists) {
-      return res.status(400).json({ message: 'Student already exists with this email or ID number' });
-    }
-
-    // Hash password
+    if (!idNumber || !password) return res.status(400).json({ message: 'ID number and password are required' });
+    const reg = await StudentRegistry.findOne({ where: { idNumber: idNumber.trim() } });
+    if (!reg) return res.status(403).json({ message: 'Your ID number is not in the allowed list. Contact the school admin.' });
+    const studentExists = await Student.findOne({ where: { idNumber: idNumber.trim() } });
+    if (studentExists) return res.status(400).json({ message: 'This ID is already registered' });
+    const finalName = (name && String(name).trim()) || reg.name || 'Student';
+    const finalGrade = (gradeLevel && String(gradeLevel).trim()) || reg.yearLevel || null;
+    const finalSection = (section && String(section).trim()) || reg.section || null;
+    if (!finalGrade || !finalSection) return res.status(400).json({ message: 'Grade level and section are required' });
+    if (!email || !String(email).trim()) return res.status(400).json({ message: 'Email is required' });
+    const emailTrim = String(email).trim();
+    const emailExists = await Student.findOne({ where: { email: emailTrim } });
+    if (emailExists) return res.status(400).json({ message: 'Email already in use' });
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(password, salt);
-
-    // Create student
     const student = await Student.create({
-      name,
-      email,
-      idNumber,
+      name: finalName,
+      email: emailTrim,
+      idNumber: idNumber.trim(),
       passwordHash,
-      gradeLevel,
-      section,
-      contact,
+      gradeLevel: finalGrade,
+      section: finalSection,
+      contact: contact ? String(contact).trim() : null,
       role: 'student',
     });
-
     if (student) {
       res.status(201).json({
-        _id: student._id,
-        name: student.name,
-        email: student.email,
-        idNumber: student.idNumber,
-        gradeLevel: student.gradeLevel,
-        section: student.section,
-        role: student.role,
-        token: generateToken(student._id, student.role),
+        _id: student.id, name: student.name, email: student.email, idNumber: student.idNumber,
+        gradeLevel: student.gradeLevel, section: student.section, role: student.role,
+        token: generateToken(student.id, student.role),
       });
-    } else {
-      res.status(400).json({ message: 'Invalid student data' });
-    }
+    } else res.status(400).json({ message: 'Invalid student data' });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
 
-// @desc    Login user (Student or Staff)
-// @route   POST /api/auth/login
-// @access  Public
-export const login = async (req, res) => {
-  try {
-    const { identifier, password, userType } = req.body; // identifier can be email or idNumber
+const SCHOOL_YEAR = '2024-2025';
 
-    if (!identifier || !password || !userType) {
-      return res.status(400).json({ message: 'Please provide all fields' });
+export const registerStaff = async (req, res) => {
+  try {
+    const { name, email, idNumber, password, contact, subjectAssignments = [], advisory } = req.body;
+    if (!idNumber || !password) return res.status(400).json({ message: 'ID number and password are required' });
+    const reg = await StaffRegistry.findOne({ where: { idNumber: idNumber.trim() } });
+    if (!reg) return res.status(403).json({ message: 'Your ID number is not in the allowed list. Contact the school admin.' });
+    const staffExists = await Staff.findOne({ where: { idNumber: idNumber.trim() } });
+    if (staffExists) return res.status(400).json({ message: 'This ID is already registered' });
+    const finalName = (name && String(name).trim()) || reg.name || 'Faculty';
+    if (!email || !String(email).trim()) return res.status(400).json({ message: 'Email is required' });
+    const emailTrim = String(email).trim();
+    const emailExists = await Staff.findOne({ where: { email: emailTrim } });
+    if (emailExists) return res.status(400).json({ message: 'Email already in use' });
+    const salt = await bcrypt.genSalt(10);
+    const passwordHash = await bcrypt.hash(password, salt);
+    const subjectNames = [...new Set((subjectAssignments || []).map((a) => a.subject).filter(Boolean))];
+    const staff = await Staff.create({
+      name: finalName,
+      email: emailTrim,
+      idNumber: idNumber.trim(),
+      passwordHash,
+      role: 'teacher',
+      subjects: subjectNames.length ? subjectNames : ['Administration'],
+      contact: contact ? String(contact).trim() : null,
+    });
+    if (!staff) return res.status(400).json({ message: 'Invalid faculty data' });
+
+    // 1. Advisory first: create class only if no adviser yet, set adviser, assign teacher to advisory class, assign students
+    if (advisory && advisory.gradeLevel && advisory.section) {
+      let cls = await Class.findOne({
+        where: { gradeLevel: advisory.gradeLevel, section: advisory.section, schoolYear: SCHOOL_YEAR },
+      });
+      if (cls && cls.adviserId) return res.status(400).json({ message: 'This advisory class already has an adviser.' });
+      if (!cls) cls = await Class.create({ gradeLevel: advisory.gradeLevel, section: advisory.section, schoolYear: SCHOOL_YEAR });
+      await cls.update({ adviserId: staff.id });
+      const advisorySubject = (advisory.subject && String(advisory.subject).trim()) || 'Advisory';
+      const existingAdvisoryTeacher = await ClassTeacher.findOne({ where: { classId: cls.id, subject: advisorySubject } });
+      if (!existingAdvisoryTeacher) {
+        await ClassTeacher.create({ classId: cls.id, staffId: staff.id, subject: advisorySubject });
+        await StaffAssignedClass.findOrCreate({ where: { staffId: staff.id, classId: cls.id }, defaults: { staffId: staff.id, classId: cls.id } });
+      }
+      const newSubjects = [...new Set([...(staff.subjects || []), advisorySubject])].filter(Boolean);
+      await staff.update({ subjects: newSubjects });
+      await Student.update(
+        { classId: cls.id },
+        { where: { gradeLevel: advisory.gradeLevel, section: advisory.section } },
+      );
     }
 
-    let user;
-    let role;
+    // 2. Subject assignments: find or create class, avoid duplicate (class+subject), then assign teacher
+    for (const row of subjectAssignments || []) {
+      if (row.subject && row.gradeLevel && row.section) {
+        let cls = await Class.findOne({
+          where: { gradeLevel: row.gradeLevel, section: row.section, schoolYear: SCHOOL_YEAR },
+        });
+        if (!cls) cls = await Class.create({ gradeLevel: row.gradeLevel, section: row.section, schoolYear: SCHOOL_YEAR });
+        const existing = await ClassTeacher.findOne({ where: { classId: cls.id, subject: row.subject } });
+        if (existing) continue;
+        await ClassTeacher.create({ classId: cls.id, staffId: staff.id, subject: row.subject });
+        await StaffAssignedClass.findOrCreate({ where: { staffId: staff.id, classId: cls.id }, defaults: { staffId: staff.id, classId: cls.id } });
+      }
+    }
 
-    // Check if logging in as student or staff
+    await staff.reload();
+    const payload = {
+      _id: staff.id,
+      name: staff.name,
+      email: staff.email,
+      idNumber: staff.idNumber,
+      role: staff.role,
+      subjects: staff.subjects,
+      contact: staff.contact || undefined,
+      avatar: staff.avatar || null,
+      token: generateToken(staff.id, staff.role),
+    };
+    res.status(201).json(payload);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const login = async (req, res) => {
+  try {
+    const { identifier, password, userType } = req.body;
+    if (!identifier || !password || !userType) return res.status(400).json({ message: 'Please provide all fields' });
+    let user, role;
     if (userType === 'student') {
-      user = await Student.findOne({
-        $or: [{ email: identifier }, { idNumber: identifier }]
-      });
+      user = await Student.findOne({ where: { [Op.or]: [{ email: identifier }, { idNumber: identifier }] } });
       role = 'student';
     } else if (userType === 'staff') {
       user = await Staff.findOne({
-        $or: [{ email: identifier }, { idNumber: identifier }]
+        where: { [Op.or]: [{ email: identifier }, { idNumber: identifier }] },
+        include: [{ model: Class, as: 'assignedClasses', attributes: ['id'], through: { attributes: [] } }],
       });
-      role = user?.role; // Could be 'teacher' or 'admin'
+      role = user?.role;
     }
-
-    if (!user) {
-      return res.status(401).json({ message: 'Invalid credentials' });
-    }
-
-    // Check password
+    if (!user) return res.status(401).json({ message: 'Invalid credentials' });
     const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
-
-    if (!isPasswordValid) {
-      return res.status(401).json({ message: 'Invalid credentials' });
-    }
-
-    // Return user data with token
-    res.json({
-      _id: user._id,
-      name: user.name,
-      email: user.email,
-      idNumber: user.idNumber,
-      role: role,
-      gradeLevel: user.gradeLevel || undefined,
-      section: user.section || undefined,
-      subjects: user.subjects || undefined,
-      classId: user.classId || undefined,
-      assignedClasses: user.assignedClasses || undefined,
-      token: generateToken(user._id, role),
-    });
+    if (!isPasswordValid) return res.status(401).json({ message: 'Invalid credentials' });
+    const payload = {
+      _id: user.id, name: user.name, email: user.email, idNumber: user.idNumber, role,
+      gradeLevel: user.gradeLevel || undefined, section: user.section || undefined,
+      subjects: user.subjects || undefined, classId: user.classId || undefined,
+      assignedClasses: user.assignedClasses ? user.assignedClasses.map((c) => c.id) : undefined,
+      avatar: user.avatar || null,
+      contact: user.contact || undefined,
+      createdAt: user.createdAt || undefined,
+      token: generateToken(user.id, role),
+    };
+    res.json(payload);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
 
-// @desc    Get current user profile
-// @route   GET /api/auth/me
-// @access  Private
 export const getMe = async (req, res) => {
   try {
-    res.json(req.user);
+    const user = req.user;
+    const data = typeof user.get === 'function' ? user.get({ plain: true }) : (user.toJSON ? user.toJSON() : user);
+    if (data && data.id !== undefined && !('_id' in data)) data._id = data.id;
+    res.json(data);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
 
-// @desc    Request password reset (local-only: returns OTP in response)
-// @route   POST /api/auth/request-reset
-// @access  Public
 export const requestPasswordReset = async (req, res) => {
   try {
     const { email } = req.body;
     if (!email) return res.status(400).json({ message: 'Email is required' });
-
-    // Find user in Staff or Student
-    const user = await Staff.findOne({ email }) || await Student.findOne({ email });
+    const user = (await Staff.findOne({ where: { email } })) || (await Student.findOne({ where: { email } }));
     if (!user) return res.status(404).json({ message: 'No account found with that email' });
-
-    // Generate 6-digit OTP
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
-
-    // Hash OTP before storing
     const salt = await bcrypt.genSalt(10);
     const otpHash = await bcrypt.hash(otp, salt);
-
-    // Remove existing reset tokens for this email
-    await PasswordReset.deleteMany({ email });
-
-    // Save new reset token (expires in 15 minutes)
+    await PasswordReset.destroy({ where: { email } });
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
     await PasswordReset.create({ email, otpHash, expiresAt });
-
-    // Return OTP in response (local-only; do NOT use in production)
     return res.json({ message: 'OTP generated (local only)', otp, expiresAt });
   } catch (error) {
     console.error('requestPasswordReset error', error);
@@ -159,47 +190,30 @@ export const requestPasswordReset = async (req, res) => {
   }
 };
 
-// @desc    Reset password using OTP
-// @route   POST /api/auth/reset-password
-// @access  Public
 export const resetPassword = async (req, res) => {
   try {
     const { email, otp, newPassword } = req.body;
     if (!email || !otp || !newPassword) return res.status(400).json({ message: 'Email, otp and newPassword are required' });
-
-    // Find reset record
-    const record = await PasswordReset.findOne({ email });
+    const record = await PasswordReset.findOne({ where: { email } });
     if (!record) return res.status(400).json({ message: 'No password reset request found' });
-
     if (record.expiresAt < new Date()) {
-      await PasswordReset.deleteMany({ email });
+      await PasswordReset.destroy({ where: { email } });
       return res.status(400).json({ message: 'OTP expired' });
     }
-
-    // Verify OTP
     const isValid = await bcrypt.compare(otp, record.otpHash);
     if (!isValid) return res.status(400).json({ message: 'Invalid OTP' });
-
-    // Find user and update password
-    const userType = (await Staff.findOne({ email })) ? 'staff' : ((await Student.findOne({ email })) ? 'student' : null);
+    const staffUser = await Staff.findOne({ where: { email } });
+    const studentUser = await Student.findOne({ where: { email } });
+    const userType = staffUser ? 'staff' : studentUser ? 'student' : null;
     if (!userType) return res.status(404).json({ message: 'User not found' });
-
     const passwordSalt = await bcrypt.genSalt(10);
     const newHash = await bcrypt.hash(newPassword, passwordSalt);
-
-    if (userType === 'staff') {
-      await Staff.updateOne({ email }, { passwordHash: newHash });
-    } else {
-      await Student.updateOne({ email }, { passwordHash: newHash });
-    }
-
-    // Cleanup reset records
-    await PasswordReset.deleteMany({ email });
-
+    if (userType === 'staff') await Staff.update({ passwordHash: newHash }, { where: { email } });
+    else await Student.update({ passwordHash: newHash }, { where: { email } });
+    await PasswordReset.destroy({ where: { email } });
     return res.json({ message: 'Password updated successfully' });
   } catch (error) {
     console.error('resetPassword error', error);
     return res.status(500).json({ message: 'Server error' });
   }
 };
-

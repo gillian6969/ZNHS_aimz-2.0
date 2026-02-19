@@ -4,7 +4,12 @@ import { useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useAuth } from '@/context/AuthContext';
-import { GRADE_LEVELS, SECTIONS } from '@/utils/constants';
+import { studentRegistryAPI } from '@/utils/api';
+import { GRADE_LEVELS, SECTIONS_BY_GRADE } from '@/utils/constants';
+import Icon from '@/components/Icon';
+
+const inputClass = 'w-full px-4 py-3 rounded-xl border-2 border-white/30 bg-white/10 backdrop-blur-sm text-white placeholder-white/60 focus:outline-none focus:ring-2 focus:ring-white/50 focus:border-white/50 transition-all shadow-lg';
+const selectClass = 'w-full px-4 py-3 rounded-xl border-2 border-white/30 bg-white/10 backdrop-blur-sm text-white focus:outline-none focus:ring-2 focus:ring-white/50 focus:border-white/50 transition-all shadow-lg [&>option]:bg-gray-800 [&>option]:text-white';
 
 export default function RegisterPage() {
   const [formData, setFormData] = useState({
@@ -19,14 +24,42 @@ export default function RegisterPage() {
   });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const { register } = useAuth();
 
   const handleChange = (e) => {
-    setFormData({
-      ...formData,
-      [e.target.name]: e.target.value,
-    });
+    setFormData({ ...formData, [e.target.name]: e.target.value });
   };
+
+  const handleIdBlur = async () => {
+    const id = formData.idNumber?.trim();
+    if (!id) return;
+    setLookupLoading(true);
+    setError('');
+    try {
+      const { data } = await studentRegistryAPI.lookup(id);
+      if (data.found) {
+        setFormData((prev) => ({
+          ...prev,
+          name: data.name || prev.name,
+          gradeLevel: data.year_level || prev.gradeLevel,
+          section: data.section || prev.section,
+        }));
+      } else if (data.alreadyRegistered) {
+        setError('This ID is already registered.');
+      } else {
+        setError('ID number not in the allowed list. Contact the school admin.');
+      }
+    } catch (_) {
+      setError('Could not verify ID. Try again.');
+    } finally {
+      setLookupLoading(false);
+    }
+  };
+
+  const sectionOptions = formData.gradeLevel ? (SECTIONS_BY_GRADE[formData.gradeLevel] || []) : [];
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -102,128 +135,99 @@ export default function RegisterPage() {
           )}
 
           <div>
-            <label className="block text-white mb-2 font-medium text-sm drop-shadow-sm">
-              Full Name *
-            </label>
-            <input
-              type="text"
-              name="name"
-              value={formData.name}
-              onChange={handleChange}
-              className="w-full px-4 py-3 rounded-xl border-2 border-white/30 bg-white/10 backdrop-blur-sm text-white placeholder-white/60 focus:outline-none focus:ring-2 focus:ring-white/50 focus:border-white/50 transition-all shadow-lg"
-              placeholder="Enter your full name"
-              required
-            />
+            <label className="block text-white mb-2 font-medium text-sm drop-shadow-sm">ID Number *</label>
+            <div className="relative">
+              <input
+                type="text"
+                name="idNumber"
+                value={formData.idNumber}
+                onChange={handleChange}
+                onBlur={handleIdBlur}
+                className={inputClass}
+                placeholder="Enter your student ID (then tab or click away)"
+                required
+              />
+              {lookupLoading && <span className="absolute right-3 top-1/2 -translate-y-1/2 text-white/70 text-sm">Checking...</span>}
+            </div>
           </div>
 
           <div>
-            <label className="block text-white mb-2 font-medium text-sm drop-shadow-sm">
-              Email *
-            </label>
-            <input
-              type="email"
-              name="email"
-              value={formData.email}
-              onChange={handleChange}
-              className="w-full px-4 py-3 rounded-xl border-2 border-white/30 bg-white/10 backdrop-blur-sm text-white placeholder-white/60 focus:outline-none focus:ring-2 focus:ring-white/50 focus:border-white/50 transition-all shadow-lg"
-              placeholder="your.email@example.com"
-              required
-            />
+            <label className="block text-white mb-2 font-medium text-sm drop-shadow-sm">Full Name *</label>
+            <input type="text" name="name" value={formData.name} onChange={handleChange} className={inputClass} placeholder="Auto-filled from ID or enter" required />
           </div>
 
           <div>
-            <label className="block text-white mb-2 font-medium text-sm drop-shadow-sm">
-              ID Number *
-            </label>
-            <input
-              type="text"
-              name="idNumber"
-              value={formData.idNumber}
-              onChange={handleChange}
-              className="w-full px-4 py-3 rounded-xl border-2 border-white/30 bg-white/10 backdrop-blur-sm text-white placeholder-white/60 focus:outline-none focus:ring-2 focus:ring-white/50 focus:border-white/50 transition-all shadow-lg"
-              placeholder="Enter your student ID"
-              required
-            />
+            <label className="block text-white mb-2 font-medium text-sm drop-shadow-sm">Email *</label>
+            <input type="email" name="email" value={formData.email} onChange={handleChange} className={inputClass} placeholder="your.email@example.com" required />
           </div>
 
           <div>
-            <label className="block text-white mb-2 font-medium text-sm drop-shadow-sm">
-              Grade Level *
-            </label>
-            <select
-              name="gradeLevel"
-              value={formData.gradeLevel}
-              onChange={handleChange}
-              className="w-full px-4 py-3 rounded-xl border-2 border-white/30 bg-white/10 backdrop-blur-sm text-white focus:outline-none focus:ring-2 focus:ring-white/50 focus:border-white/50 transition-all shadow-lg [&>option]:bg-gray-800 [&>option]:text-white"
-              required
-            >
+            <label className="block text-white mb-2 font-medium text-sm drop-shadow-sm">Grade Level *</label>
+            <select name="gradeLevel" value={formData.gradeLevel} onChange={handleChange} className={selectClass} required>
               <option value="">Select Grade Level</option>
-              {GRADE_LEVELS.map(grade => (
-                <option key={grade} value={grade}>{grade}</option>
-              ))}
+              {GRADE_LEVELS.map((grade) => <option key={grade} value={grade}>{grade}</option>)}
             </select>
           </div>
 
           <div>
-            <label className="block text-white mb-2 font-medium text-sm drop-shadow-sm">
-              Section *
-            </label>
-            <select
-              name="section"
-              value={formData.section}
-              onChange={handleChange}
-              className="w-full px-4 py-3 rounded-xl border-2 border-white/30 bg-white/10 backdrop-blur-sm text-white focus:outline-none focus:ring-2 focus:ring-white/50 focus:border-white/50 transition-all shadow-lg [&>option]:bg-gray-800 [&>option]:text-white"
-              required
-            >
+            <label className="block text-white mb-2 font-medium text-sm drop-shadow-sm">Section *</label>
+            <select name="section" value={formData.section} onChange={handleChange} className={selectClass} required>
               <option value="">Select Section</option>
-              {SECTIONS.map(section => (
-                <option key={section} value={section}>{section}</option>
-              ))}
+              {sectionOptions.map((section) => <option key={section} value={section}>{section}</option>)}
             </select>
           </div>
 
           <div>
-            <label className="block text-white mb-2 font-medium text-sm drop-shadow-sm">
-              Contact Number
-            </label>
-            <input
-              type="tel"
-              name="contact"
-              value={formData.contact}
-              onChange={handleChange}
-              className="w-full px-4 py-3 rounded-xl border-2 border-white/30 bg-white/10 backdrop-blur-sm text-white placeholder-white/60 focus:outline-none focus:ring-2 focus:ring-white/50 focus:border-white/50 transition-all shadow-lg"
-              placeholder="09XX XXX XXXX"
-            />
+            <label className="block text-white mb-2 font-medium text-sm drop-shadow-sm">Contact Number</label>
+            <input type="tel" name="contact" value={formData.contact} onChange={handleChange} className={inputClass} placeholder="09XX XXX XXXX" />
           </div>
 
           <div>
-            <label className="block text-white mb-2 font-medium text-sm drop-shadow-sm">
-              Password *
-            </label>
-            <input
-              type="password"
-              name="password"
-              value={formData.password}
-              onChange={handleChange}
-              className="w-full px-4 py-3 rounded-xl border-2 border-white/30 bg-white/10 backdrop-blur-sm text-white placeholder-white/60 focus:outline-none focus:ring-2 focus:ring-white/50 focus:border-white/50 transition-all shadow-lg"
-              placeholder="At least 6 characters"
-              required
-            />
+            <label className="block text-white mb-2 font-medium text-sm drop-shadow-sm">Password *</label>
+            <div className="relative">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                name="password"
+                value={formData.password}
+                onChange={handleChange}
+                className={`${inputClass} pr-12`}
+                placeholder="At least 6 characters"
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((s) => !s)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-white/80 hover:text-white transition-colors"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+              >
+                <Icon name={showPassword ? 'close' : 'view'} className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           <div>
             <label className="block text-white mb-2 font-medium text-sm drop-shadow-sm">
               Confirm Password *
             </label>
-            <input
-              type="password"
-              name="confirmPassword"
-              value={formData.confirmPassword}
-              onChange={handleChange}
-              className="w-full px-4 py-3 rounded-xl border-2 border-white/30 bg-white/10 backdrop-blur-sm text-white placeholder-white/60 focus:outline-none focus:ring-2 focus:ring-white/50 focus:border-white/50 transition-all shadow-lg"
-              placeholder="Re-enter your password"
-              required
-            />
+            <div className="relative">
+              <input
+                type={showConfirmPassword ? 'text' : 'password'}
+                name="confirmPassword"
+                value={formData.confirmPassword}
+                onChange={handleChange}
+                className={`${inputClass} pr-12`}
+                placeholder="Re-enter your password"
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowConfirmPassword((s) => !s)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-white/80 hover:text-white transition-colors"
+                aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+              >
+                <Icon name={showConfirmPassword ? 'close' : 'view'} className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           <button
